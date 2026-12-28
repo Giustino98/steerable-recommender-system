@@ -23,7 +23,7 @@ Use one Render web service and one Neon database. Local Docker and cloud history
 | GITHUB_OWNER_ID | Numeric ID of the sole allowed GitHub account, obtainable at https://api.github.com/users/YOUR_LOGIN in the id field |
 | JWT_SIGNING_KEY | Generate once with openssl rand -hex 32 and retain across deployments |
 
-Render provides RENDER_EXTERNAL_URL and PORT. SRS_MODE defaults to remote. Local mode is rejected on Render. Keep one process because unfinished searches are in memory. Configure automatic deployments after CI passes or deploy manually.
+Render provides RENDER_EXTERNAL_URL and PORT. SRS_MODE defaults to remote. Local mode is rejected on Render. Keep one process because unfinished searches are in memory. Keep Auto-Deploy set to Off after the initial setup. Follow the release workflow below.
 
 4. Deploy. Verify the actual URL matches the GitHub OAuth callback. Visit /.well-known/oauth-authorization-server on that host to check OAuth discovery. An unauthenticated POST to /mcp must return 401.
 5. Register https://YOUR-SERVICE.onrender.com/mcp as a remote MCP server in ChatGPT with OAuth and dynamic client registration. The GitHub secret belongs only on Render. ChatGPT redirects to the server, which authenticates through GitHub. Approve with the owner account. The ChatGPT callback and the GitHub callback are separate.
@@ -51,3 +51,13 @@ ORDER BY s.sequence DESC LIMIT 20;
 ```
 
 The last query displays the latest reaction, even if the recommendation was made earlier.
+
+## Release to production
+
+The existing service has Auto-Deploy disabled. Its private Deploy Hook is stored in the repository Actions secret RENDER_DEPLOY_HOOK. If the hook is rotated, update that secret. Never put its value in a commit.
+
+1. Push to main and check GitHub Actions. Branch pushes and manual runs only verify code.
+2. Open Releases → Draft a new release. Choose a new tag targeting the desired main commit containing this workflow. Confirm the commit before publishing. Publish directly as a stable release. A tag alone, a draft or a published prerelease cannot deploy. For a previously published preview, create a fresh stable release with a new tag.
+3. Actions checks the tagged commit belongs to main and repeats the checks on that exact SHA. Only a successful verification permits the deploy request. Publish one release at a time.
+4. An accepted request means Render has started or queued the build. In Render → Deploys confirm Live and match the SHA. If the build fails, check logs before retrying. To roll back, use Render's rollback to the previous successful deploy.
+5. For tool metadata, schema or authentication changes, open Steerable Cinema settings in ChatGPT and refresh tools. Backend-only changes take effect at the same endpoint. Reconnect if the OAuth session expired.
