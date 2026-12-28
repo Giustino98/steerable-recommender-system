@@ -40,7 +40,21 @@ async def main():
     print("MCP discovery: eight tools")
     async with Client(URL, timeout=15) as client:
         ping = await call(client, "srs_ping", {})
-        assert ping["stage"] == "M1", ping
+        assert ping["stage"] == "M2" and ping["version"] == "0.3.0", ping
+        for tool in tools:
+            if tool.name in {"start_recommendation", "discover_available_movies"}:
+                assert "filters" in tool.inputSchema["properties"]
+                assert '"director"' in json.dumps(tool.inputSchema)
+        invalid_filters = await call(
+            client,
+            "discover_available_movies",
+            {
+                "country": "IT",
+                "provider_ids": [8],
+                "filters": {"year_from": 2000, "year_to": 1999},
+            },
+        )
+        assert invalid_filters["code"] == "invalid_input"
         print("srs_ping:", ping)
         expected = dict(
             themes=["orologi astronomici"],

@@ -18,6 +18,7 @@ def test_mcp_tools(monkeypatch):
         conn.execute("TRUNCATE searches, feedback")
 
     def catalog(*args, **kwargs):
+        assert kwargs["filters"].director == "Paul Thomas Anderson"
         return dict(
             country="IT",
             attribution="fixture",
@@ -37,6 +38,7 @@ def test_mcp_tools(monkeypatch):
             query = dict(
                 country="IT",
                 provider_ids=[8],
+                filters={"director": "Paul Thomas Anderson"},
                 prefer=["retro"],
                 avoid=[],
                 remembered=["ephemeral"],
@@ -69,6 +71,7 @@ def test_mcp_tools(monkeypatch):
                     await call("record_movie_feedback", tmdb_id=7, reaction=reaction)
                 )["status"] == "saved"
             history = await call("movie_history")
+            assert history["searches"][0]["request"]["filters"] == query["filters"]
             assert "ephemeral" not in str(history)
             assert history["searches"][0]["movies"][0]["reaction"] == "liked"
             assert (await call("start_recommendation", **query))[

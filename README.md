@@ -1,6 +1,6 @@
 # Steerable Recommender System
 
-M1 is a private single-user movie recommender. ChatGPT supplies conversational context and assesses candidates. Python validates the set, ranks it and stores explicit history in PostgreSQL. There is no separate model API key.
+M2 is a private single-user movie recommender. ChatGPT supplies conversational context and assesses candidates. Python validates the set, ranks it and stores explicit history in PostgreSQL. There is no separate model API key.
 
 ## Run locally
 
@@ -23,11 +23,21 @@ Connect MCP Inspector over Streamable HTTP at http://127.0.0.1:8787/mcp. The con
 
 After connecting ChatGPT, try “Consigliami un thriller in Italia su Netflix, senza gore, massimo 110 minuti”, “Più insolito, stesso limite”, “Il primo l’ho già visto, dammene un altro”. In a new chat ask what was suggested and what you explicitly marked as seen.
 
+## Retrieval
+
+After releasing v0.3.0 refresh tools in ChatGPT and check srs_ping. For a raw lookup pass this optional filters object to discover_available_movies along with country and provider_ids. The same object works in start_recommendation.
+
+```json
+{"filters":{"director":"Paul Thomas Anderson","year_from":1990,"year_to":2025}}
+```
+
+The director must have a Director credit. Use actor for cast, min_rating (0–10), min_votes, original_language (two lowercase letters), keyword (exact English name), or similar_to with an optional similar_year. Similarity uses TMDB's similar movies as candidates and excludes the reference movie. Filters combine with the existing provider, genre and runtime constraints. A year range includes both endpoints. Names and titles require an unambiguous exact match ignoring case. No fuzzy fallback.
+
 ## Boundaries
 
 - src/srs/server.py wires dependencies and starts FastMCP. src/srs/presentation/tools.py registers tools and maps expected domain problems to status, code and action. Unexpected exceptions remain MCP errors with masked client details. Missing TMDB credentials fail only live calls.
 - src/srs/application coordinates searches. Pending runs expire after 30 minutes or restart. Run one process. A run ID is not a user identity.
-- src/srs/domain rejects duplicate or missing scores, removes excluded and weak matches, blends fit and novelty by discovery and breaks ties by fit then ID. Scores are model judgments. The first TMDB discovery page limits recall.
+- src/srs/domain rejects duplicate or missing scores, removes excluded and weak matches, blends fit and novelty by discovery and breaks ties by fit then ID. Scores are model judgments. Retrieval scans up to three pages with at most 20 availability checks and returns up to five candidates.
 - src/srs/infrastructure verifies flatrate availability via TMDB and stores completed requests, suggested IDs and titles, and the latest explicit reaction per title. All reactions suppress that title. No transcripts, inferred hints or model evidence are stored. History shows five searches. Data stays in the volume until deleted.
 - [Skill](plugin/skills/recommend-movies/SKILL.md) describes the conversational workflow. Server instructions provide a shorter fallback. Pushing code does not install a Skill in ChatGPT.
 

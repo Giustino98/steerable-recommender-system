@@ -19,6 +19,8 @@ Use relevant film tastes already available in ChatGPT context if permitted. Neve
 
 Send only brief film descriptors. Never send raw conversation, reasons involving personal circumstances, sensitive attributes or identity. Ask one focused question for missing essential information such as country and subscriptions, or for contradictory requirements. Do not interrogate the user about optional tastes. Resolve uncertain provider IDs with list_streaming_providers. Do not substitute rental, purchase or a different channel.
 
+Use filters.director for "di Paul Thomas Anderson" and filters.actor for "con Daniel Day-Lewis". Expand clear abbreviations to full names. Clarify unclear names. A style request belongs in prefer. A reference title can use filters.similar_to and similar_year. Keep the seed year distinct from year_from and year_to. Use min_rating, min_votes, original_language and an exact English keyword only for explicit constraints. If a name is ambiguous ask for clarification. No match in a bounded search does not prove a movie is unavailable everywhere.
+
 Call start_recommendation with current prefer and avoid lists, optional remembered, country, provider_ids and known filters. Prefer [] to guessed genres. Use discovery 25 by default, 0 for close matches and 70 for exploration unless specified. Max runtime is in minutes. This search saves explicit criteria and result IDs/titles on completion, including empty results.
 
 ## Complete the loop

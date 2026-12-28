@@ -6,6 +6,7 @@ from typing import Protocol
 
 from pydantic import BaseModel
 
+from srs.domain.filters import MovieFilters
 from srs.domain.recommendations import Assessment, Intent, Problem, Reaction, rank
 
 
@@ -44,22 +45,31 @@ class Recommendations:
         genre_ids: list[int],
         max_runtime: int | None,
         exclude_ids: list[int],
+        filters: MovieFilters | None = None,
     ) -> dict:
         if not country or not provider_ids:
             raise Problem(
                 "needs_clarification",
                 "Ask for country and subscriptions, then resolve provider IDs.",
             )
+        filters = filters or MovieFilters()
+        filters.validate_query()
         history = self.history.recent()
         excluded = self.history.excluded().union(exclude_ids)
         catalog = self.discover(
-            country, provider_ids, genre_ids, max_runtime, exclude_ids=excluded
+            country,
+            provider_ids,
+            genre_ids,
+            max_runtime,
+            exclude_ids=excluded,
+            filters=filters,
         )
         movies = {
             m["tmdb_id"]: m for m in catalog["movies"] if m["tmdb_id"] not in excluded
         }
         request = dict(
             country=catalog["country"],
+            filters=filters.model_dump(exclude_none=True),
             provider_ids=provider_ids,
             genre_ids=genre_ids,
             max_runtime=max_runtime,
@@ -71,7 +81,8 @@ class Recommendations:
         if not movies:
             self.history.record(run_id, request, [])
             raise Problem(
-                "no_candidates", "Ask which filter to relax or try another genre."
+                "no_candidates",
+                "No match in the sampled catalog. Ask before changing any filter. Never substitute another director.",
             )
         with self.lock:
             self.expire()
