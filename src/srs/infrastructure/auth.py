@@ -29,7 +29,7 @@ class OwnerAuth(GitHubProvider):
 
     async def verify_token(self, token: str) -> AccessToken | None:
         verified = await super().verify_token(token)
-        if verified is None or str(verified.claims.get("id")) != str(self.owner):
+        if verified is None or str(verified.claims.get("sub")) != str(self.owner):
             return None
         return verified
 

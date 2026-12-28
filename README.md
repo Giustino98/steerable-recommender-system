@@ -25,14 +25,14 @@ After connecting ChatGPT, try “Consigliami un thriller in Italia su Netflix, s
 
 ## Boundaries
 
-- srs/server.py adapts MCP and maps expected domain problems to status, code and action. Unexpected exceptions remain MCP errors with masked client details. Missing TMDB credentials fail only live calls.
-- srs/application coordinates searches. Pending runs expire after 30 minutes or restart. Run one process. A run ID is not a user identity.
-- srs/domain rejects duplicate or missing scores, removes excluded and weak matches, blends fit and novelty by discovery and breaks ties by fit then ID. Scores are model judgments. The first TMDB discovery page limits recall.
-- srs/infrastructure verifies flatrate availability via TMDB and stores completed requests, suggested IDs and titles, and the latest explicit reaction per title. All reactions suppress that title. No transcripts, inferred hints or model evidence are stored. History shows five searches. Data stays in the volume until deleted.
+- src/srs/server.py wires dependencies and starts FastMCP. src/srs/presentation/tools.py registers tools and maps expected domain problems to status, code and action. Unexpected exceptions remain MCP errors with masked client details. Missing TMDB credentials fail only live calls.
+- src/srs/application coordinates searches. Pending runs expire after 30 minutes or restart. Run one process. A run ID is not a user identity.
+- src/srs/domain rejects duplicate or missing scores, removes excluded and weak matches, blends fit and novelty by discovery and breaks ties by fit then ID. Scores are model judgments. The first TMDB discovery page limits recall.
+- src/srs/infrastructure verifies flatrate availability via TMDB and stores completed requests, suggested IDs and titles, and the latest explicit reaction per title. All reactions suppress that title. No transcripts, inferred hints or model evidence are stored. History shows five searches. Data stays in the volume until deleted.
 - [Skill](plugin/skills/recommend-movies/SKILL.md) describes the conversational workflow. Server instructions provide a shorter fallback. Pushing code does not install a Skill in ChatGPT.
 
 ## Remote use
 
-This build shares one database across callers and has no authentication. Keep it on loopback. Do not point a public tunnel at this version. Before remote use add authenticated access restricted to the owner, use a managed PostgreSQL URL with TLS, configure TMDB_READ_TOKEN and register a stable HTTPS /mcp URL with the Skill in ChatGPT. Never deploy the local Compose credentials. The earlier synthetic M0 tunnel is unrelated.
+See [deployment and SQL access](docs/deployment.md) for owner-only GitHub OAuth, Render, Neon and local Adminer. Local Compose is unauthenticated and must stay on loopback. Run make db-ui to open the SQL frontend on port 8081.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming availability data provided by JustWatch via TMDB.

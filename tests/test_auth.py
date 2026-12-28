@@ -10,7 +10,7 @@ from srs.infrastructure.auth import authentication
 
 
 @pytest.fixture
-def remote(monkeypatch, tmp_path):
+def remote(monkeypatch):
     monkeypatch.setenv("SRS_MODE", "remote")
     monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://movies.example.org")
     monkeypatch.setenv("GITHUB_OWNER_ID", "42")
@@ -69,6 +69,27 @@ def test_github_owner(remote, monkeypatch, user_id, allowed):
         monkeypatch.setattr(
             GitHubProvider, "verify_token", AsyncMock(return_value=verified)
         )
-        assert (await auth.verify_token("test") is not None) == allowed, verified.claims
+        assert (await auth.verify_token("test") is not None) == allowed
+        app = FastMCP("test", auth=auth).http_app(
+            path="/mcp", stateless_http=True, json_response=True
+        )
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="https://movies.example.org",
+            ) as client,
+        ):
+            response = await client.post(
+                "/mcp",
+                headers={
+                    "Authorization": "Bearer test",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            )
+            assert response.status_code == (200 if allowed else 401)
+            if allowed:
+                assert "tools" in response.json()["result"]
 
     asyncio.run(exercise())
