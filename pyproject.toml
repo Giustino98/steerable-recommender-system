@@ -1,12 +1,21 @@
 [project]
 name = "steerable-recommender-system"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.11"
-dependencies = ["fastmcp>=2.12,<3"]
+dependencies = ["fastmcp==2.14.7", "psycopg[binary]>=3.2,<4"]
 
 [project.optional-dependencies]
-test = ["pytest>=8,<10"]
+test = ["pytest>=8,<10", "mypy>=1.15,<2"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+include = ["srs*"]
+
+[tool.mypy]
+python_version = "3.12"
+disallow_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true

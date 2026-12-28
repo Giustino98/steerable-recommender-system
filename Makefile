@@ -1,0 +1,16 @@
+.PHONY: up down logs test typecheck check smoke
+
+up:
+	docker compose up --build -d --wait
+
+down:
+	docker compose down
+
+logs:
+	docker compose logs -f srs
+
+test typecheck check:
+	docker compose -p srs-check run --build --rm -T -e TMDB_READ_TOKEN= -e SRS_TEST_DB=yes -v "$(CURDIR)/tests:/app/tests:ro" srs sh -ec 'python -m pip install --user ".[test]" && $(if $(filter typecheck check,$@),python -m mypy --cache-dir=/tmp/mypy srs,true) && $(if $(filter test check,$@),python -m pytest -p no:cacheprovider -q,true)'
+
+smoke:
+	docker compose exec -T srs python - < scripts/smoke.py
