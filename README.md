@@ -1,76 +1,38 @@
-# Steerable Recommender System (SRS)
+# Steerable Recommender System
 
-M0 — proof of concept for a user-centric film recommender embedded in ChatGPT.
+M1 is a private single-user movie recommender. ChatGPT supplies conversational context and assesses candidates. Python validates the set, ranks it and stores explicit history in PostgreSQL. There is no separate model API key.
 
-## Objective
+## Run locally
 
-Validate (1) private MCP connection, (2) model-mediated use of existing non-sensitive preferences, (3) streaming availability in Italy. No LLM inference or frontend is hosted by SRS. There is no direct access to ChatGPT memory, no ranking algorithm, and no user database.
+Use Docker Desktop with Compose and Make. Put a TMDB API Read Access Token in the ignored .env file as TMDB_READ_TOKEN. Leave it empty for connectivity tests. Never paste the token into chat.
 
-## Quickstart (macOS / Docker Desktop)
-
-From the repository folder:
-
-```bash
-cp .env.example .env  # only on first run; leave token blank for ping/probe
-docker compose up --build
+```sh
+make up
+make smoke
+make check
 ```
 
-Endpoint: `http://localhost:8787/mcp`. In another terminal, launch the MCP Inspector:
+Connect MCP Inspector over Streamable HTTP at http://127.0.0.1:8787/mcp. The containers restart with Docker unless stopped explicitly. Use make logs for diagnostics and make down to stop without dropping the volume. The Mac must be awake. Test and type checking use a separate Compose project. Run make test or make typecheck individually. The integration test clears only its disposable test history when run via Make.
 
-```bash
-npx @modelcontextprotocol/inspector@latest
-```
+## Try it manually
 
-Select **Streamable HTTP**, enter the endpoint, connect and call `srs_ping`. Docker publishes only on loopback. Inspector requires Node.js.
+1. Call srs_ping and verify catalog_configured. Call movie_history. Resolve provider IDs with list_streaming_providers for IT.
+2. Call start_recommendation with the provider IDs, country IT, prefer ["psychological tension"], avoid ["gore"], remembered ["classic direction"] and max_runtime 110.
+3. Call finish_recommendation with the run_id and an assessment for each real candidate. Use fields tmdb_id, fit, novelty, violates_avoid and evidence. Remove one ID to check recovery, then resubmit the complete list.
+4. Save an explicit seen reaction with record_movie_feedback on a returned ID. Repeat the search. Check movie_history after a restart. The film should be excluded and the remembered descriptor absent.
 
-### Connect to ChatGPT
+After connecting ChatGPT, try “Consigliami un thriller in Italia su Netflix, senza gore, massimo 110 minuti”, “Più insolito, stesso limite”, “Il primo l’ho già visto, dammene un altro”. In a new chat ask what was suggested and what you explicitly marked as seen.
 
-For a short test, expose your local port using a supported secure MCP tunnel or ngrok:
+## Boundaries
 
-```bash
-ngrok http 8787
-```
+- srs/server.py adapts MCP and maps expected domain problems to status, code and action. Unexpected exceptions remain MCP errors with masked client details. Missing TMDB credentials fail only live calls.
+- srs/application coordinates searches. Pending runs expire after 30 minutes or restart. Run one process. A run ID is not a user identity.
+- srs/domain rejects duplicate or missing scores, removes excluded and weak matches, blends fit and novelty by discovery and breaks ties by fit then ID. Scores are model judgments. The first TMDB discovery page limits recall.
+- srs/infrastructure verifies flatrate availability via TMDB and stores completed requests, suggested IDs and titles, and the latest explicit reaction per title. All reactions suppress that title. No transcripts, inferred hints or model evidence are stored. History shows five searches. Data stays in the volume until deleted.
+- [Skill](plugin/skills/recommend-movies/SKILL.md) describes the conversational workflow. Server instructions provide a shorter fallback. Pushing code does not install a Skill in ChatGPT.
 
-In ChatGPT web: Plugins → + → Add custom MCP server. Name it `Steerable M0`, use the HTTPS tunnel URL ending in `/mcp`, configure authentication, create the private plugin. For this throwaway unauthenticated PoC only, use no authentication if the UI permits. Select `@Steerable M0` in a fresh chat and ask it to call `srs_ping` and show the actual result. If your account requires Work, select it. Follow the [official quickstart](https://developers.openai.com/plugins/quickstart) and [MCP guide](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+## Remote use
 
-**Security:** A public tunnel to this server has no server-side authentication. Use only briefly, with synthetic inputs, no live token if testing ping/probe, and stop the tunnel immediately after tests. Do not share its URL or use this configuration in production. For the live catalog test, prefer the local Inspector; before remote testing with credentials add proper authentication and rate limiting. No code logs the intent payload, but ChatGPT/tunnel/provider infrastructure may retain its own logs. Never send raw memory or personal/sensitive data. Stop Docker with `docker compose down`.
+This build shares one database across callers and has no authentication. Keep it on loopback. Do not point a public tunnel at this version. Before remote use add authenticated access restricted to the owner, use a managed PostgreSQL URL with TLS, configure TMDB_READ_TOKEN and register a stable HTTPS /mcp URL with the Skill in ChatGPT. Never deploy the local Compose credentials. The earlier synthetic M0 tunnel is unrelated.
 
-## Streaming availability (optional)
-
-Obtain a TMDB API Read Access Token from https://www.themoviedb.org/settings/api, put it in `.env`, then recreate the container (`docker compose up -d --force-recreate`). Call `list_streaming_providers` with country `IT` and then `discover_available_movies` using the returned provider IDs. Results are filtered by subscription availability (`flatrate`) and checked against per-film provider data. No direct playback links or entitlement checks are claimed. No fake live fallback. Only the first requested candidates are checked; fewer may be returned. Respect [TMDB terms and attribution](https://developer.themoviedb.org/docs/faq) and JustWatch attribution before publication.
-
-## Tests
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e '.[test]'
-python -m pytest -q
-```
-
-See `docs/feasibility.md` for cross-chat context and negative-control procedures. Mocked tests do not establish live catalog correctness. Docker Agent is optional; coding agents can use `AGENTS.md` for project guidance.
-
-## Structure
-
-- `srs/server.py`: four read-only MCP tools, Streamable HTTP.
-- `srs/core.py`: context probe and input validation.
-- `srs/catalog.py`: optional TMDB integration.
-- `tests/`: unit tests and in-process MCP smoke test.
-- `docs/feasibility.md`: experiment protocol.
-- `Dockerfile`, `compose.yaml`: local deployment.
-
-Future: evaluation and ranking (M1/M2), MCP Apps UI (M3), production auth/hosting and review (M4). No production deployment is included.
-
-## Reproducible M0 checks
-
-With the token **unset**, start Compose and test the running endpoint without installing a client on your host.
-
-```bash
-docker compose up -d --build
-docker compose exec -T srs python - < scripts/smoke.py
-docker compose down
-```
-
-The check lists the four tools, verifies a synthetic echo and an empty probe, and expects errors for out-of-range input and both unauthenticated catalog queries. Run it before configuring TMDB. GitHub Actions also runs the unit and in-process tests. A passing run verifies the server and its HTTP transport. ChatGPT tool selection, cross-chat recall and live availability are separate experiments.
-
-For native development without Docker, install the test dependencies as above. Run `python -m srs.server` in one activated terminal and `python scripts/smoke.py` in another. Native execution binds to loopback by default. Keep the token unset for this test.
+This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming availability data provided by JustWatch via TMDB.

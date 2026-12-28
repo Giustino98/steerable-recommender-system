@@ -36,7 +36,7 @@ class PostgresHistory:
             rows = db.execute("""
                 SELECT request, results FROM searches ORDER BY sequence DESC LIMIT 5
             """).fetchall()
-            reactions = dict(
+            reactions: dict[int, str] = dict(
                 db.execute("SELECT tmdb_id, reaction FROM feedback").fetchall()
             )
         return [

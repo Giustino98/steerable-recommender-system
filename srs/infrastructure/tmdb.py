@@ -79,7 +79,7 @@ def discover(
     if max_runtime is not None:
         params["with_runtime.lte"] = max_runtime
     results = request("/discover/movie", params)["results"]
-    movies = []
+    movies: list[dict] = []
     for item in results:
         if exclude_ids and item["id"] in exclude_ids:
             continue
