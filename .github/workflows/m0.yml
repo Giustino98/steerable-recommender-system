@@ -12,9 +12,8 @@ jobs:
           persist-credentials: false
       - run: make check
       - run: make up smoke
-      - if: failure()
-        run: docker compose logs --tail 60
+      - run: make db-ui && curl --retry 8 --retry-all-errors --fail -sS http://127.0.0.1:8081/ | grep -i Adminer > /dev/null
       - if: always()
         run: |
-          docker compose down
+          docker compose --profile tools down
           docker compose -p srs-check down -v

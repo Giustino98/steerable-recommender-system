@@ -1,23 +1,24 @@
-from dataclasses import dataclass
 from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
 
 Reaction = Literal["seen", "liked", "disliked", "skip"]
 
 
-class Problem(ValueError):
+class Problem(Exception):
     def __init__(self, code: str, action: str):
         super().__init__(action)
         self.code = code
 
 
-@dataclass(frozen=True)
-class Intent:
+class Intent(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
     prefer: tuple[str, ...]
     avoid: tuple[str, ...]
     remembered: tuple[str, ...]
     discovery: int
 
-    def __post_init__(self) -> None:
+    def model_post_init(self, context: object) -> None:
         for group in (self.prefer, self.avoid, self.remembered):
             if len(group) > 8 or any(not tag.strip() or len(tag) > 60 for tag in group):
                 raise Problem(
@@ -37,8 +38,8 @@ class Intent:
         )
 
 
-@dataclass(frozen=True)
-class Assessment:
+class Assessment(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
     tmdb_id: int
     fit: int
     novelty: int

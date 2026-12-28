@@ -1,9 +1,10 @@
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
 from secrets import token_urlsafe
 from threading import Lock
 from time import monotonic
 from typing import Protocol
+
+from pydantic import BaseModel
 
 from srs.domain.recommendations import Assessment, Intent, Problem, Reaction, rank
 
@@ -15,8 +16,7 @@ class History(Protocol):
     def react(self, tmdb_id: int, reaction: Reaction) -> bool: ...
 
 
-@dataclass
-class Search:
+class Search(BaseModel, frozen=True):
     created: float
     request: dict
     candidates: dict[int, dict]
@@ -80,7 +80,10 @@ class Recommendations:
                     "too_many_searches", "Finish an open search or wait 30 minutes."
                 )
             self.pending[run_id] = Search(
-                self.clock(), request, movies, catalog["attribution"]
+                created=self.clock(),
+                request=request,
+                candidates=movies,
+                attribution=catalog["attribution"],
             )
         return dict(
             status="needs_semantic_assessment",
@@ -115,7 +118,7 @@ class Recommendations:
             )
             excluded = self.history.excluded()
             movies = [
-                dict(search.candidates[a.tmdb_id], assessment=asdict(a))
+                dict(search.candidates[a.tmdb_id], assessment=a.model_dump())
                 for a in ranked
                 if a.tmdb_id not in excluded
             ]

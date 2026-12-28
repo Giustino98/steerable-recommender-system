@@ -1,4 +1,5 @@
 import pytest
+
 from srs.infrastructure import tmdb as catalog
 
 

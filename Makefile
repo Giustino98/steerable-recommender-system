@@ -10,7 +10,15 @@ logs:
 	docker compose logs -f srs
 
 test typecheck check:
-	docker compose -p srs-check run --build --rm -T -e TMDB_READ_TOKEN= -e SRS_TEST_DB=yes -v "$(CURDIR)/tests:/app/tests:ro" srs sh -ec 'python -m pip install --user ".[test]" && $(if $(filter typecheck check,$@),python -m mypy --cache-dir=/tmp/mypy srs,true) && $(if $(filter test check,$@),python -m pytest -p no:cacheprovider -q,true)'
+	docker compose -p srs-check run --build --rm -T -e TMDB_READ_TOKEN= -e SRS_TEST_DB=yes -v "$(CURDIR)/tests:/app/tests:ro" srs sh -ec 'python -m pip install --user ".[test]" && $(if $(filter typecheck check,$@),python -m mypy --cache-dir=/tmp/mypy src,true) && $(if $(filter test check,$@),python -m pytest -p no:cacheprovider -q,true)'
 
 smoke:
 	docker compose exec -T srs python - < scripts/smoke.py
+
+.PHONY: db-ui db-ui-stop
+db-ui:
+	docker compose up -d --wait adminer
+	@echo http://127.0.0.1:8081
+
+db-ui-stop:
+	docker compose stop adminer

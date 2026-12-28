@@ -7,8 +7,9 @@ import pytest
 if os.getenv("SRS_TEST_DB") != "yes":
     pytest.skip("Run make test with an isolated database", allow_module_level=True)
 
-from srs.server import mcp, service
+from srs.infrastructure import tmdb
 from srs.infrastructure.history import PostgresHistory
+from srs.server import build_server
 
 
 def test_mcp_tools(monkeypatch):
@@ -23,7 +24,8 @@ def test_mcp_tools(monkeypatch):
             movies=[dict(tmdb_id=7, title="Example")],
         )
 
-    monkeypatch.setattr(service, "discover", catalog)
+    monkeypatch.setattr(tmdb, "discover", catalog)
+    mcp = build_server()
 
     async def exercise():
         async with fastmcp.Client(mcp) as client:
