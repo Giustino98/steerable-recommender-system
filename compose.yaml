@@ -1,0 +1,8 @@
+services:
+  srs:
+    build: .
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      TMDB_READ_TOKEN: ${TMDB_READ_TOKEN:-}
+    init: true
