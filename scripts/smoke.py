@@ -53,7 +53,7 @@ async def main():
     print("MCP tools", len(tools))
     async with Client(URL, timeout=15) as client:
         ping = await call(client, "srs_ping", {})
-        assert ping["stage"] == "M3" and ping["version"] == "0.5.0", ping
+        assert ping["stage"] == "M3" and ping["version"] == "0.5.1", ping
         for tool in tools:
             if tool.name in {"start_recommendation", "discover_available_movies"}:
                 assert "filters" in tool.inputSchema["properties"]
