@@ -32,6 +32,9 @@ class History(Protocol):
         previous: Session | None,
         results: list[dict] | None = None,
     ) -> None: ...
+    def mark_seen(
+        self, run_id: str, ids: list[int]
+    ) -> tuple[str | None, int, list[int]]: ...
     def react(
         self,
         tmdb_id: int,
@@ -369,6 +372,17 @@ class Recommendations:
             movies=movies,
             remaining=len(updated.remaining(excluded)),
             attribution=session.attribution,
+        )
+
+    def mark_seen(self, run_id: str, ids: list[int]) -> dict:
+        if not 1 <= len(ids) <= 3 or len(set(ids)) != len(ids):
+            raise Problem("invalid_selection", "Select one to three distinct films.")
+        session_id, number, inserted = self.history.mark_seen(run_id, ids)
+        if session_id:
+            observability.session(session_id, number)
+        observability.feedback("seen")
+        return dict(
+            status="saved", added=len(inserted), preserved=len(ids) - len(inserted)
         )
 
     def feedback(

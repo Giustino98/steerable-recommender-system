@@ -23,10 +23,14 @@ FILTER_HELP = (
     "original_language (ISO 639-1), exact English keyword, similar_to (movie title) and similar_year (seed year). "
     "Keep explicit filters on follow-ups unless changed. Never relax silently."
 )
-WIDGET = "ui://cinema/selection-v04.html"
+WIDGET = "ui://cinema/selection-v042.html"
 INSTRUCTIONS = (
     "For recommendations call movie_history first. Use confirmed settings or explicit one-time country and subscriptions. "
     "When missing, confirm the country and call configure_streaming for selection. Never infer subscriptions or persist guesses. "
+    "When the user lists subscriptions, offer to save them once and wait for consent. Never switch to web results silently. "
+    "Only put explicit current requests in prefer and avoid. For surprise requests use empty lists. Keep inferred context in remembered or private ranking. "
+    "On unknown_run read movie_history. Match the same session and retry a replan with active_run_id, never reuse stale assessments. "
+    "If expired, exclude already proposed titles by ID when continuing. Keep visible replies brief with cards. Never print technical IDs. "
     "Use available context privately for film criteria and semantic ranking. Never send transcripts, personal circumstances or sensitive data. "
     "Plan up to four complementary retrieval strategies, preserving explicit hard filters. "
     "On needs_semantic_assessment consider the entire pool and immediately call finish_recommendation with the best 6–10 IDs (all if fewer). "
@@ -57,6 +61,7 @@ class TraceTools(Middleware):
                     "provider_ids",
                     "genre_ids",
                     "exclude_ids",
+                    "tmdb_ids",
                 )
                 if isinstance(args.get(key), list)
             }
@@ -83,7 +88,15 @@ class TraceTools(Middleware):
                 summary["run"] = run_reference(data["run_id"])
             if "movies" in data:
                 summary["movies"] = [film(m) for m in data["movies"]]
-            for key in ("remaining", "next_tool", "issues", "reaction", "version"):
+            for key in (
+                "remaining",
+                "next_tool",
+                "issues",
+                "reaction",
+                "version",
+                "added",
+                "preserved",
+            ):
                 if key in data:
                     summary[key] = data[key]
             if data.get("status") == "error":
@@ -143,7 +156,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
     def srs_ping() -> dict:
         return {
             "status": "ok",
-            "version": "0.4.1",
+            "version": "0.4.2",
             "stage": "M3",
             "catalog_configured": bool(os.getenv("TMDB_READ_TOKEN", "").strip()),
         }
@@ -188,7 +201,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
 
     @mcp.tool(
         annotations=READ,
-        description="Read confirmed subscriptions, explicit taste profile and five recent searches first. Suggested does not imply watched.",
+        description="Read subscriptions and recent searches first. When settings are missing, ask to save or use once before searching. Stay in the plugin. Suggested does not imply watched.",
     )
     def movie_history() -> dict:
         return service.context()
@@ -270,7 +283,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         annotations={**WRITE, "openWorldHint": True},
         description=(
             "Start a search using saved platforms unless overridden. For broad requests use plan.strategies with up to 4 distinct keyword (exact English) or similar_to seeds. Put all hard constraints in filters. For a replan supply previous_run_id and repeat current constraints. Use replace_constraints=true only after the user changes hard constraints. Set personalize=false to ignore historical tastes. "
-            "Remembered tastes are transient hints. Discovery 0 favors fit, 100 novelty. "
+            "prefer/avoid persist. Use [] for inferred preferences and surprise requests. Put optional tastes in remembered only (max 8 short tags, 60 characters each). Discovery 0 favors fit, 100 novelty. "
             "Use exclude_ids for this search only. Continue with finish_recommendation. "
             + FILTER_HELP
         ),
@@ -344,3 +357,12 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         run_id: str | None = None,
     ) -> dict:
         return execute(lambda: service.feedback(tmdb_id, reaction, aspects, run_id))
+
+    @mcp.tool(
+        annotations={**WRITE, "idempotentHint": True},
+        app={"visibility": ["app", "model"]},
+        meta={"openai/widgetAccessible": True},
+        description="Mark 1–3 explicitly selected films from one completed recommendation as seen. Previous reactions and reasons are preserved. Never infer viewing from a request for alternatives.",
+    )
+    def mark_movies_seen(run_id: str, tmdb_ids: list[int]) -> dict:
+        return execute(lambda: service.mark_seen(run_id, tmdb_ids))

@@ -365,3 +365,26 @@ def test_outbound_span_has_route_without_params_or_exception_message(monkeypatch
         json.loads(child.attributes["langfuse.observation.output"])["exception"]
         == "ConnectionError"
     )
+
+
+def test_seen_tool_uses_direct_widget_access():
+    class SeenStore(Store):
+        def mark_seen(self, run_id, ids):
+            assert run_id == "run" and ids == [1, 2]
+            return "session", 1, [1]
+
+    async def exercise():
+        async with Client(server(SeenStore(), Catalog())) as client:
+            tools = {t.name: t for t in await client.list_tools()}
+            tool = tools["mark_movies_seen"]
+            assert "app" in tool.meta["ui"]["visibility"]
+            assert tool.meta["openai/widgetAccessible"]
+            assert not tool.annotations.readOnlyHint and tool.annotations.idempotentHint
+            reply = await client.call_tool(
+                "mark_movies_seen", dict(run_id="run", tmdb_ids=[1, 2])
+            )
+            assert reply.structured_content == dict(
+                status="saved", added=1, preserved=1
+            )
+
+    asyncio.run(exercise())

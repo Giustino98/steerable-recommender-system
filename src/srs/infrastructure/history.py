@@ -79,7 +79,10 @@ class PostgresHistory:
     def recent(self) -> list[dict]:
         with self.connect() as db:
             rows = db.execute("""
-                SELECT request, results, run_id, session_id FROM searches ORDER BY sequence DESC LIMIT 5
+                SELECT s.request, s.results, s.run_id, s.session_id, a.run_id, a.state
+                FROM searches s LEFT JOIN recommendation_sessions a
+                    ON a.session_id=s.session_id AND a.expires_at>now()
+                ORDER BY s.sequence DESC LIMIT 5
             """).fetchall()
             reactions: dict[int, str] = dict(
                 db.execute("SELECT tmdb_id, reaction FROM feedback").fetchall()
@@ -89,9 +92,11 @@ class PostgresHistory:
                 request=request,
                 run_id=run_id,
                 session_id=session_id,
+                active_run_id=active_run_id,
+                active_state=active_state,
                 movies=[dict(m, reaction=reactions.get(m["tmdb_id"])) for m in movies],
             )
-            for request, movies, run_id, session_id in rows
+            for request, movies, run_id, session_id, active_run_id, active_state in rows
         ]
 
     def profile(self) -> tuple[list[dict], dict[int, int]]:
@@ -215,6 +220,29 @@ class PostgresHistory:
                         Jsonb(results),
                     ),
                 )
+
+    def mark_seen(
+        self, run_id: str, ids: list[int]
+    ) -> tuple[str | None, int, list[int]]:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT session_id, round_number, results FROM searches WHERE run_id=%s",
+                (run_id,),
+            ).fetchone()
+            if not row or not set(ids).issubset({movie["tmdb_id"] for movie in row[2]}):
+                raise Problem(
+                    "unknown_movie",
+                    "Select only films from this completed recommendation.",
+                )
+            inserted = db.execute(
+                """
+                INSERT INTO feedback(tmdb_id,reaction,run_id)
+                SELECT id, 'seen', %s FROM unnest(%s::bigint[]) AS selected(id) ORDER BY id
+                ON CONFLICT (tmdb_id) DO NOTHING RETURNING tmdb_id
+            """,
+                (run_id, ids),
+            ).fetchall()
+            return row[0], row[1] or 1, [r[0] for r in inserted]
 
     def react(
         self,

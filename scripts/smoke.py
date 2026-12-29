@@ -11,6 +11,7 @@ WRITES = {
     "start_recommendation",
     "finish_recommendation",
     "record_movie_feedback",
+    "mark_movies_seen",
     "configure_streaming",
     "more_recommendations",
 }
@@ -43,10 +44,10 @@ async def main():
 
     assert {t.name for t in tools} == NAMES
     assert {t.name for t in tools if not t.annotations.readOnlyHint} == WRITES
-    print("MCP discovery: ten tools")
+    print("MCP discovery: eleven tools")
     async with Client(URL, timeout=15) as client:
         ping = await call(client, "srs_ping", {})
-        assert ping["stage"] == "M3" and ping["version"] == "0.4.1", ping
+        assert ping["stage"] == "M3" and ping["version"] == "0.4.2", ping
         for tool in tools:
             if tool.name in {"start_recommendation", "discover_available_movies"}:
                 assert "filters" in tool.inputSchema["properties"]

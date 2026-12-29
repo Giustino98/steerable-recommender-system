@@ -145,3 +145,56 @@ def test_expired_run_and_concurrent_finish():
         )
     with pytest.raises(Problem, match="expired"):
         db.load(run.run_id)
+
+
+def test_seen_batch_is_atomic_and_preserves_feedback():
+    from secrets import token_urlsafe
+
+    from srs.domain.recommendations import Aspects
+    from srs.domain.retrieval import Plan, Session
+
+    db = PostgresHistory()
+    run = Session(
+        session_id=token_urlsafe(10),
+        run_id=token_urlsafe(10),
+        state="presented",
+        request={},
+        plan=Plan(),
+        pool=[],
+        shown=[],
+        attribution="",
+    )
+    with db.connect() as conn:
+        conn.execute("TRUNCATE searches, feedback, recommendation_sessions")
+    db.save(run, None, [dict(tmdb_id=i, title=f"Film {i}") for i in [101, 102, 103]])
+    db.react(101, "liked", Aspects(appreciated=["quiet"]), run.run_id)
+
+    async def exercise():
+        async with fastmcp.Client(build_server()) as client:
+
+            async def seen(ids):
+                reply = await client.call_tool(
+                    "mark_movies_seen", dict(run_id=run.run_id, tmdb_ids=ids)
+                )
+                return reply.structured_content
+
+            assert (await seen([102, 999]))["code"] == "unknown_movie"
+            assert (await seen([102, 102]))["code"] == "invalid_selection"
+            assert db.excluded() == {101}
+            assert await seen([101, 102, 103]) == dict(
+                status="saved", added=2, preserved=1
+            )
+            assert (await seen([101, 102, 103]))["added"] == 0
+            assert db.excluded() == {101, 102, 103}
+            assert db.profile()[0][0]["appreciated"] == ["quiet"]
+            assert db.profile()[0][0]["reaction"] == "liked"
+
+    asyncio.run(exercise())
+    new = run.model_copy(
+        update=dict(run_id=token_urlsafe(10), state="assessing", round=2)
+    )
+    db.save(new, run)
+    latest = db.recent()[0]
+    assert latest["run_id"] == run.run_id
+    assert latest["active_run_id"] == new.run_id
+    assert latest["active_state"] == "assessing"
