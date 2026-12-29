@@ -36,13 +36,6 @@
       font-weight: 650;
       text-transform: uppercase;
     }
-    article {
-      display: grid;
-      grid-template-columns: clamp(78px, 21%, 122px) 1fr;
-      gap: 16px;
-      border-top: 1px solid var(--line);
-      padding: 16px 0;
-    }
     .cover {
       border-radius: 8px;
       background: var(--line);
@@ -100,32 +93,11 @@
       color: Canvas;
       border-color: CanvasText;
     }
-    .details {
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
-    article {
-      grid-template-rows: auto 1fr;
-      row-gap: 8px;
-    }
-    .cover {
-      grid-row: 1/3;
-    }
-    .actions {
-      align-self: start;
-      grid-column: 2;
-    }
     button[hidden] {
       display: none;
     }
     button[aria-pressed="true"]::before {
       content: "✓ ";
-    }
-    button.saved:disabled {
-      opacity: 1;
-      color: var(--muted);
-      background: none;
-      border-color: transparent;
     }
     #status:empty {
       display: none;
@@ -148,16 +120,6 @@
     @media (max-width: 520px) {
       body {
         padding: 10px;
-      }
-      article {
-        gap: 12px;
-        grid-template-rows: auto auto;
-      }
-      .cover {
-        grid-row: 1;
-      }
-      article .actions {
-        grid-column: 1/-1;
       }
       button {
         padding: 7px 10px;
@@ -191,6 +153,92 @@
     button:focus-visible {
       outline: 2px solid currentColor;
       outline-offset: 3px;
+    }
+    .rail {
+      position: relative;
+      display: flex;
+      align-items: stretch;
+      gap: 10px;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scroll-snap-type: x proximity;
+      padding: 10px 2px;
+      scrollbar-width: thin;
+    }
+    .tile {
+      flex: 0 0 clamp(84px, calc((100% - 20px) / 3), 184px);
+      min-width: 0;
+      scroll-snap-align: start;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      text-align: left;
+      padding: 3px;
+      border: 2px solid transparent;
+      border-radius: 13px;
+    }
+    .tile[aria-current="true"] {
+      border-color: currentColor;
+      background: color-mix(in srgb, currentColor 6%, transparent);
+    }
+    .caption {
+      padding: 7px 4px 3px;
+      line-height: 1.3;
+      overflow-wrap: anywhere;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .badge:not(:empty) {
+      position: absolute;
+      top: 9px;
+      left: 8px;
+      background: CanvasText;
+      color: Canvas;
+      border-radius: 12px;
+      padding: 4px 7px;
+      font-size: 11px;
+    }
+    .more {
+      font-weight: 650;
+    }
+    @media (max-width: 390px) {
+      article .actions {
+        gap: 5px;
+      }
+      article button {
+        font-size: 12px;
+        padding: 8px;
+      }
+    }
+    .counter {
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0;
+    }
+    header button {
+      font-size: 17px;
+      padding: 3px 11px;
+    }
+    article {
+      padding: 12px 0;
+      overflow-wrap: anywhere;
+    }
+    .chat {
+      margin-top: 10px;
+    }
+    .chat button {
+      border: 0;
+      background: var(--line);
+    }
+    .rail button:focus-visible {
+      outline-offset: -3px;
+    }
+    #cards > button:not([hidden]) {
+      margin-bottom: 10px;
+    }
+    #status {
+      margin-top: 10px;
     }
   </style>
   <main id="cards"></main>
@@ -246,7 +294,7 @@
       const button = element(parent, "button", label, style);
       button.onclick = async () => {
         if (button.disabled) return;
-        const locked = [...parent.querySelectorAll("button:not(:disabled),input:not(:disabled)")];
+        const locked = [...cards.querySelectorAll("button:not(:disabled),input:not(:disabled)")];
         locked.forEach((el) => (el.disabled = true));
         notice.textContent = "Un momento…";
         try {
@@ -290,7 +338,7 @@
       track("change");
       panel.replaceChildren();
       element(panel, "h2", "Che esperienza cerchi stasera?");
-      element(panel, "p", "Scegli una o più alternative. Mantengo i vincoli di stasera.");
+      element(panel, "p", "Seleziona una o più opzioni, poi premi «Mostrami i film» per cercare in chat.");
       const labels =
         items?.length >= 3
           ? items
@@ -309,9 +357,8 @@
             notice.textContent = "Seleziona almeno una direzione.";
             return;
           }
-          await search(
-            "Cambia direzione mantenendo i vincoli di stasera. " + [...values].join(", ") + ". " + extra,
-          );
+          const intent = extra ? "Cambia direzione mantenendo i vincoli di stasera. " : "Stasera vorrei ";
+          await search(intent + [...values].join(", ") + ". " + extra);
         },
         "primary",
       );
@@ -362,7 +409,7 @@
       action(cards, "Salva e continua", () => submit(true), "primary");
       action(cards, "Solo stasera", () => submit(false));
     }
-    function review(panel, choice) {
+    function review(panel, choice, onSaved = () => {}) {
       panel.replaceChildren();
       if (!choice) {
         element(panel, "p", "Nessun film in attesa di giudizio.");
@@ -373,23 +420,25 @@
       function rate(reaction) {
         panel.replaceChildren();
         element(panel, "h2", title);
-        element(
-          panel,
-          "p",
-          reaction === "liked"
-            ? "Cosa ti è piaciuto? (facoltativo)"
-            : "Cosa non ti è piaciuto? (facoltativo)",
-        );
-        const values = options(panel, ["Atmosfera", "Regia", "Interpretazioni", "Ritmo", "Storia", "Finale"]);
+        const features = ["Atmosfera", "Regia", "Interpretazioni", "Ritmo", "Storia", "Finale"];
+        element(panel, "p", "Cosa ti è piaciuto? (facoltativo)");
+        const appreciated = options(panel, features);
+        element(panel, "p", "Cosa ti ha convinto meno? (facoltativo)");
+        const disliked = options(panel, features);
         action(
           panel,
           "Salva giudizio",
           async () => {
             const args = { run_id, tmdb_id, reaction };
-            if (values.size)
-              args.aspects = { [reaction === "liked" ? "appreciated" : "disliked"]: [...values] };
+            if ([...appreciated].some((feature) => disliked.has(feature))) {
+              notice.textContent = "Scegli un solo giudizio per ogni aspetto o spiega le sfumature in chat.";
+              return;
+            }
+            if (appreciated.size || disliked.size)
+              args.aspects = { appreciated: [...appreciated], disliked: [...disliked] };
             const result = await call("record_movie_feedback", args);
             if (result.status !== "saved") throw Error();
+            onSaved();
             panel.replaceChildren("Giudizio salvato per " + title + ".");
             notice.textContent = "";
           },
@@ -435,178 +484,270 @@
         if (!activeRun) notice.textContent = "Nessuna proposta disponibile. Puoi cambiare ricerca in chat.";
         return;
       }
-      activeRun = data.run_id;
-      displayed.add(activeRun);
-      cards.replaceChildren();
+      if (activeRun) return;
       notice.textContent = "";
-      const selection = new Map(),
-        saved = new Set(),
-        controls = [];
-      const selected = (kind) => data.movies.filter((m) => selection.get(m.tmdb_id) === kind);
-      let busy = false;
-      const header = element(cards, "header", "Steerable Cinema");
-      element(header, "p", "Per stasera");
-      data.movies.forEach((film, i) => {
-        const row = element(cards, "article");
-        const cover = element(row, "div", String(i + 1).padStart(2, "0"), "cover");
-        if (/^\/[a-zA-Z0-9._-]+$/.test(film.poster_path || "")) {
-          const img = new Image();
-          img.alt = "";
-          img.referrerPolicy = "no-referrer";
-          img.onload = () => cover.replaceChildren(img);
-          img.src = "https://image.tmdb.org/t/p/w342" + film.poster_path;
+      carousel(data);
+    }
+    function carousel(data) {
+      const films = [],
+        seen = new Set(),
+        pendingSeen = new Set(),
+        skipped = new Set();
+      let index = 0,
+        choice = null,
+        busy = false,
+        latest = data;
+      const header = element(cards, "header");
+      element(header, "span", "Per stasera");
+      const nav = element(header, "div", "", "actions");
+      const prev = element(nav, "button", "←");
+      prev.setAttribute("aria-label", "Film precedente");
+      const position = element(nav, "span", "", "counter");
+      position.setAttribute("aria-live", "polite");
+      const next = element(nav, "button", "→");
+      next.setAttribute("aria-label", "Film successivo");
+      const rail = element(cards, "div", "", "rail");
+      rail.setAttribute("role", "group");
+      rail.setAttribute("aria-label", "Seleziona una locandina per leggere i dettagli");
+      const info = element(cards, "article");
+      const save = element(cards, "button", "", "primary");
+      const footer = element(cards, "footer");
+      const more = element(footer, "button", "＋ Altri film", "more");
+      const change = element(footer, "button", "Cambia direzione");
+      const fresh = element(footer, "button", "Chiedi altri film in chat");
+      const panel = element(cards, "section", "", "panel");
+      element(cards, "small", data.attribution);
+      function add(batch) {
+        latest = batch;
+        activeRun = batch.run_id;
+        displayed.add(activeRun);
+        for (const movie of batch.movies) {
+          const i = films.length;
+          const tile = element(rail, "button", "", "tile");
+          tile.setAttribute("aria-label", movie.title);
+          const cover = element(tile, "span", String(i + 1).padStart(2, "0"), "cover");
+          if (/^\/[a-zA-Z0-9._-]+$/.test(movie.poster_path || "")) {
+            const img = new Image();
+            img.alt = "";
+            img.referrerPolicy = "no-referrer";
+            img.onload = () => cover.replaceChildren(img);
+            img.src = "https://image.tmdb.org/t/p/w342" + movie.poster_path;
+          }
+          element(tile, "span", movie.title, "caption");
+          const badge = element(tile, "span", "", "badge");
+          films.push({ movie, tile, badge, run: batch.run_id });
+          tile.onclick = () => select(i);
         }
-        const body = element(row, "div", "", "details");
-        element(body, "h2", film.title);
+      }
+      function update() {
+        const count = pendingSeen.size;
+        save.hidden = !count;
+        save.textContent = "Salva visti (" + count + ")";
+        change.disabled = fresh.disabled = more.disabled = busy || count > 0;
+        prev.disabled = busy || index === 0;
+        more.hidden = latest.reserve_count === 0 || !(window.openai?.callTool || ready);
+        next.setAttribute(
+          "aria-label",
+          index === films.length - 1 && !more.hidden ? "Carica altri film" : "Film successivo",
+        );
+        next.disabled = busy || (index === films.length - 1 && (more.hidden || more.disabled));
+        fresh.hidden = !more.hidden;
+        position.textContent = index + 1 + " / " + films.length;
+        films.forEach(({ movie, tile, badge }, i) => {
+          const id = movie.tmdb_id;
+          tile.setAttribute("aria-current", String(index === i));
+          badge.textContent = seen.has(id)
+            ? "Visto"
+            : pendingSeen.has(id)
+              ? "Da salvare"
+              : choice === id
+                ? "Scelto"
+                : skipped.has(id)
+                  ? "Saltato"
+                  : "";
+        });
+      }
+      function select(i) {
+        if (busy || !films[i]) return;
+        index = i;
+        panel.replaceChildren();
+        const { movie, tile, run } = films[i],
+          id = movie.tmdb_id;
+        const year = movie.release_date?.slice(0, 4);
+        const title = movie.title + (year ? " (" + year + ")" : "");
+        info.replaceChildren();
+        element(info, "h2", movie.title);
         element(
-          body,
+          info,
           "div",
           [
-            film.release_date?.slice(0, 4),
-            film.runtime ? film.runtime + " min" : null,
-            film.votes && Number.isFinite(film.rating) ? "★ " + film.rating.toFixed(1) + " TMDB" : null,
+            year,
+            movie.runtime ? movie.runtime + " min" : null,
+            movie.votes && Number.isFinite(movie.rating) ? "★ " + movie.rating.toFixed(1) + " TMDB" : null,
           ]
             .filter(Boolean)
             .join("  ·  "),
           "info",
         );
         element(
-          body,
+          info,
           "div",
           [
             ...new Set(
-              film.included_on.map((p) => p.name.replace(/^Amazon Prime Video( with Ads)?$/i, "Prime Video")),
+              movie.included_on.map((p) =>
+                p.name.replace(/^Amazon Prime Video( with Ads)?$/i, "Prime Video"),
+              ),
             ),
           ].join("  ·  "),
           "providers",
         );
-        element(body, "p", film.assessment.evidence);
-        const buttons = element(row, "div", "", "actions");
-        for (const [kind, label] of [
-          ["seen", "Già visto"],
-          ["similar", "Più così"],
-          ["skip", "Non stasera"],
-        ]) {
-          const button = element(buttons, "button", label);
-          const id = film.tmdb_id;
-          button.setAttribute("aria-label", label + " · " + film.title);
-          controls.push({ button, id, kind });
-          button.onclick = () => {
-            if (selection.get(id) === kind) selection.delete(id);
-            else selection.set(id, kind);
-            notice.textContent = "";
-            update();
-          };
+        element(info, "p", movie.assessment.evidence);
+        const local = element(info, "div", "", "actions");
+        const staged = pendingSeen.has(id);
+        const choose = element(local, "button", choice === id ? "✓ Scelto" : "Scelgo questo", "primary");
+        choose.disabled = seen.has(id) || pendingSeen.size > 0 || choice === id;
+        choose.onclick = () =>
+          perform("Salvo la scelta…", async () => {
+            const result = await call("choose_movie", { run_id: run, tmdb_id: id });
+            if (result.status !== "chosen") throw Error();
+            choice = id;
+            skipped.delete(id);
+            return "Scelta salvata. Potrai dare un giudizio dopo la visione.";
+          });
+        if (choice === id && !pendingSeen.size) {
+          element(local, "button", "Lascia un giudizio").onclick = () =>
+            review(panel, { run_id: run, tmdb_id: id, title: movie.title }, () => {
+              choice = null;
+              seen.add(id);
+              select(i);
+            });
         }
-        const choose = element(buttons, "button", "Scelgo questo");
-        controls.push({ button: choose, id: film.tmdb_id, kind: "choose" });
-        choose.onclick = async () => {
-          busy = true;
-          update();
-          notice.textContent = "Salvataggio in corso…";
-          try {
-            const choice = { run_id: data.run_id, tmdb_id: film.tmdb_id };
-            if ((await call("choose_movie", choice)).status !== "chosen") throw Error();
-            panel.replaceChildren();
-            element(panel, "p", "Hai scelto " + film.title + ". Non è ancora segnato come visto.");
-            element(panel, "button", "Lascia un giudizio").onclick = () =>
-              review(panel, { ...choice, title: film.title });
-            notice.textContent = "Scelta salvata. Puoi cambiarla selezionando un altro film.";
-          } catch {
-            notice.textContent = "Scelta non confermata. Riprova.";
-          } finally {
-            busy = false;
-            update();
-          }
+        const watched = element(
+          local,
+          "button",
+          seen.has(id) ? "Visto" : staged ? "Annulla visto" : "Già visto",
+        );
+        watched.disabled = seen.has(id);
+        watched.onclick = () => {
+          if (staged) pendingSeen.delete(id);
+          else pendingSeen.add(id);
+          select(i);
         };
-      });
-      const footer = element(cards, "footer");
-      const save = element(footer, "button", "Salva visti", "primary");
-      const more = element(footer, "button", "Altre proposte");
-      const change = element(footer, "button", "Cambia direzione");
-      const panel = element(cards, "section", "", "panel");
-      element(cards, "small", data.attribution);
-      function update() {
-        for (const { button, id, kind } of controls) {
-          const done = saved.has(id);
-          button.disabled = busy || done || (kind === "choose" && selection.has(id));
-          button.hidden = done && kind !== "seen";
-          button.classList.toggle("saved", done);
-          button.setAttribute("aria-pressed", String(done ? kind === "seen" : selection.get(id) === kind));
-          if (done && kind === "seen") button.textContent = "Registrato";
-        }
-        const count = selected("seen").length;
-        save.hidden = !count;
-        save.disabled = busy;
-        save.textContent = "Salva visti (" + count + ")";
-        more.classList.toggle("primary", !count);
-        more.disabled = change.disabled = busy || count > 0;
-        change.hidden = selected("similar").length > 0;
-        if (count && !busy && !notice.textContent)
-          notice.textContent = "Salva i film già visti o deselezionali per continuare.";
+        const skip = element(local, "button", skipped.has(id) ? "Annulla salto" : "Non stasera");
+        skip.disabled = seen.has(id) || staged || choice === id;
+        skip.onclick = () => {
+          if (skipped.delete(id)) {
+            select(i);
+            return;
+          }
+          skipped.add(id);
+          track("skip_tonight");
+          const following = films
+            .slice(i + 1)
+            .concat(films.slice(0, i))
+            .find(
+              ({ movie }) =>
+                !skipped.has(movie.tmdb_id) && !seen.has(movie.tmdb_id) && !pendingSeen.has(movie.tmdb_id),
+            );
+          select(following ? films.indexOf(following) : i);
+          notice.textContent = movie.title + " saltato solo per stasera. Riapri la locandina per annullare.";
+        };
+        const chat = element(info, "div", "", "actions chat");
+        element(chat, "span", "In chat", "info");
+        const detail = element(chat, "button", "Approfondisci ↗");
+        detail.onclick = () =>
+          perform("Invio in chat…", async () => {
+            track("details");
+            await followUp(
+              "Approfondisci «" + title + "» senza spoiler. Perché potrebbe essere una buona scelta?",
+            );
+            return "Approfondimento richiesto in chat.";
+          });
+        const similar = element(chat, "button", "Cerca simili ↗");
+        similar.onclick = () =>
+          perform("Invio in chat…", async () => {
+            track("refine");
+            await search("Cerca film simili a «" + title + "» mantenendo i vincoli di stasera. " + avoid());
+            return "Ricerca richiesta in chat.";
+          });
+        detail.disabled = similar.disabled = !!pendingSeen.size;
+        update();
+        rail.scrollTo?.({
+          left: tile.offsetLeft - (rail.clientWidth - tile.clientWidth) / 2,
+          behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+        });
+        notice.textContent = pendingSeen.size ? "Seleziona altri film già visti o premi Salva visti." : "";
       }
-      save.onclick = async () => {
-        const ids = selected("seen").map((m) => m.tmdb_id);
+      function avoid() {
+        const titles = films.filter((f) => skipped.has(f.movie.tmdb_id)).map((f) => f.movie.title);
+        return titles.length ? "Solo stasera salta " + titles.join(", ") + "." : "";
+      }
+      function context() {
+        return "Riparti dalla selezione con " + latest.movies.map((m) => m.title).join(", ") + ". " + avoid();
+      }
+      async function perform(message, handler) {
+        if (busy) return;
         busy = true;
-        notice.textContent = "Salvataggio in corso…";
-        update();
+        cards.inert = true;
+        notice.textContent = message;
+        let result;
         try {
-          const result = await saveSeen(data.run_id, ids);
-          for (const id of ids) {
-            saved.add(id);
-            selection.delete(id);
-          }
-          notice.textContent = result.preserved
-            ? "Fatto. Ho mantenuto i giudizi già presenti."
-            : "Salvato nella cronologia.";
+          result = await handler();
         } catch {
-          notice.textContent = "Salvataggio non confermato. Riprova o indica i film visti in chat.";
+          result = "Operazione non confermata. Riprova o continua in chat.";
         } finally {
           busy = false;
-          update();
+          cards.inert = false;
+          select(index);
+          notice.textContent = result;
         }
-      };
-      const titles = (kind) =>
-        selected(kind)
-          .map((m) => "«" + m.title + "»")
-          .join(", ");
-      const skip = () => (titles("skip") ? "Per stasera lascerei da parte " + titles("skip") + "." : "");
-      more.onclick = async () => {
-        busy = true;
-        update();
-        notice.textContent = "Verifico le altre proposte…";
-        try {
-          if (!titles("similar") && (window.openai?.callTool || ready)) {
-            const result = await call("next_cards", { run_id: data.run_id });
-            if (result.status === "complete") {
-              render({ ...result, directions: data.directions });
-              return;
-            }
-            if (!["needs_ranking", "unknown_run"].includes(result.code)) throw Error();
+      }
+      save.onclick = () =>
+        perform("Salvo i visti…", async () => {
+          for (const run of new Set(films.map((f) => f.run))) {
+            const ids = films
+              .filter((f) => f.run === run && pendingSeen.has(f.movie.tmdb_id))
+              .map((f) => f.movie.tmdb_id);
+            if (!ids.length) continue;
+            await saveSeen(run, ids);
+            ids.forEach((id) => {
+              seen.add(id);
+              pendingSeen.delete(id);
+              skipped.delete(id);
+              if (choice === id) choice = null;
+            });
           }
-          if (titles("similar")) track("refine");
-          const anchor = data.movies.map((m) => m.title).join(", ");
-          const refine = titles("similar") ? "Qualcosa sulla linea di " + titles("similar") + "." : "";
-          await search(
-            "Altri film con gli stessi vincoli della selezione con " + anchor + ". " + refine + skip(),
-          );
-        } catch {
-          notice.textContent = "Nessuna nuova selezione confermata. Riprova o chiedi altri film in chat.";
-        } finally {
-          busy = false;
-          update();
-        }
-      };
+          return "Visti salvati. Eventuali giudizi precedenti restano invariati.";
+        });
+      more.onclick = () =>
+        perform("Verifico la disponibilità…", async () => {
+          const result = await call("next_cards", { run_id: latest.run_id });
+          if (["unknown_run", "needs_ranking"].includes(result.code)) {
+            latest = { ...latest, reserve_count: 0 };
+            return "Per altre proposte usa «Chiedi altri film in chat».";
+          }
+          if (result.status !== "complete" || !result.run_id || !result.movies?.length) throw Error();
+          if (!displayed.has(result.run_id)) {
+            index = films.length;
+            add(result);
+          }
+          return "Altre proposte verificate. Puoi tornare alle precedenti con la freccia.";
+        });
+      prev.onclick = () => select(index - 1);
+      next.onclick = () => (index < films.length - 1 ? select(index + 1) : more.onclick());
+      fresh.onclick = () =>
+        perform("Invio in chat…", async () => {
+          await search("Altri film con gli stessi vincoli. " + context());
+          return "Ricerca richiesta in chat.";
+        });
       change.onclick = () => {
         notice.textContent = "";
-        directions(
-          panel,
-          data.directions,
-          skip() + " Riparti dalla selezione con " + data.movies.map((m) => m.title).join(", ") + ".",
-        );
+        directions(panel, data.directions, context());
         element(panel, "button", "Annulla").onclick = () => panel.replaceChildren();
+        panel.querySelector("button")?.focus();
       };
-      update();
+      add(data);
+      select(0);
     }
     window.addEventListener("message", (e) => {
       if (e.source !== parent || e.data?.jsonrpc !== "2.0") return;
@@ -621,7 +762,7 @@
     render(window.openai?.toolOutput);
     if (parent !== window)
       rpc("ui/initialize", {
-        appInfo: { name: "Steerable Cinema", version: "0.5.0" },
+        appInfo: { name: "Steerable Cinema", version: "0.5.1" },
         appCapabilities: {},
         protocolVersion: "2026-01-26",
       })

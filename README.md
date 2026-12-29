@@ -1,6 +1,6 @@
 # Steerable Recommender System
 
-M3 (0.5.0) is a private single-user movie recommender. ChatGPT supplies conversational context and assesses candidates. Python validates the set, ranks it and stores explicit history in PostgreSQL. There is no separate model API key.
+M3 (0.5.1) is a private single-user movie recommender. ChatGPT supplies conversational context and assesses candidates. Python validates the set, ranks it and stores explicit history in PostgreSQL. There is no separate model API key.
 
 ## Run locally
 
@@ -33,7 +33,7 @@ After connecting ChatGPT, try “Consigliami un thriller in Italia su Netflix, s
 
 Use streaming_picker after confirming country to choose between saved and one-time subscriptions. Native form clients can still use configure_streaming. Pass 3–5 short cinematic directions in finish_recommendation. The widget lets users edit multiple choices locally before requesting a new search.
 
-Altre proposte first calls next_cards with the displayed run. It rechecks availability and exclusions against unused ranked IDs and commits the new round atomically. Further assessment, expired sessions and changes in direction require a ChatGPT turn. Refresh movie_history before continuing from the latest cards.
+Use the arrows or select a poster to browse. At the end, the forward arrow and **Altri film** request up to three more ranked titles through next_cards. The widget appends results after checking catalog offers and exclusions. Each card retains its originating run for writes, even when revisiting older pages. A multi-page seen batch saves once per run and retries only outstanding groups. Further assessment, expired sessions and changes in direction require a ChatGPT turn. Refresh movie_history before continuing from the latest cards.
 
 Scelgo questo replaces one pending choice in this single-user pilot. Offer review_choice on return. Only explicit viewing or feedback suppresses a title. Skipping the reminder clears only the matching choice. The additive pending_choice table is created on startup. Free-text prefer, remembered, directions and assessment evidence are omitted from new database records. Explicit avoid, structured filters and session search strategies still need cinematic inputs. Existing rows are untouched.
 
@@ -41,7 +41,7 @@ Run make test-widget with Docker for isolated DOM tests. Check a real ChatGPT cl
 
 ## Retrieval
 
-After releasing v0.5.0 refresh tools in ChatGPT and check srs_ping. For a raw lookup pass this optional filters object to discover_available_movies along with country and provider_ids. The same object works in start_recommendation.
+After releasing v0.5.1 refresh tools in ChatGPT and check srs_ping. For a raw lookup pass this optional filters object to discover_available_movies along with country and provider_ids. The same object works in start_recommendation.
 
 ```json
 {"filters":{"director":"Paul Thomas Anderson","year_from":1990,"year_to":2025}}
@@ -53,8 +53,8 @@ The director must have a Director credit. Use actor for cast, min_rating (0–10
 
 - src/srs/server.py wires dependencies and starts FastMCP. src/srs/presentation/tools.py registers tools and maps expected domain problems to status, code and action. Unexpected exceptions remain MCP errors with masked client details. Missing TMDB credentials fail only live calls.
 - The application runs up to four parallel TMDB queries, sampling up to 50 films per strategy. It smooths votes toward 6/10 with 200 prior votes, adjusts for genre affinity and penalizes repeated genres. Round-robin deduplication targets 12 per strategy with refill up to 15 and 48 total. Sparse searches can return fewer. Raw discover_available_movies remains capped at five.
-- Discover queries restrict country, providers and subscription type upstream. Similarity needs separate availability checks, bounded to 24 candidates per strategy. Final ranking validates IDs, applies fit and novelty weights, rejects weak and excluded matches, and checks individual offers before returning up to three films. Missing offers are skipped. The widget stages choices locally. Salva visti calls mark_movies_seen directly and preserves existing reactions. Only Altre proposte and Cambia direzione request another conversation turn. Host approval may still be required. On a stale run, match session_id in movie_history and use active_run_id to replan while the session is live. Text-only clients can use the same tools.
-- PostgreSQL stores confirmed settings, completed requests, ranked IDs, titles, genres, strategy indices, scores and explicit reactions. The taste profile is derived from up to 40 recent reactions. It returns up to 15 judgments with aspects. The server never persists remembered hints or model evidence. Search plans and candidate pools are temporary. Sessions survive restarts, expire after 30 minutes of inactivity and are cleaned up on the next session write. State and run IDs guard concurrent completion.
+- Discover queries restrict country, providers and subscription type upstream. Similarity needs separate availability checks, bounded to 24 candidates per strategy. Final ranking validates IDs, applies fit and novelty weights, rejects weak and excluded matches, and checks individual offers before returning up to three films. Missing offers are skipped. The widget stages choices locally. Salva visti calls mark_movies_seen directly and preserves existing reactions. Non stasera skips locally. Approfondisci and Cerca simili send one explicit chat request. Changing direction requires submitting the options. Host approval may still be required. On a stale run, match session_id in movie_history and use active_run_id to replan while the session is live. Text-only clients can use the same tools.
+- PostgreSQL stores confirmed settings, completed requests, ranked IDs, titles, genres, strategy indices, scores and explicit reactions. The taste profile is derived from up to 40 recent reactions. It returns up to 15 judgments with aspects. For personalized rankings with qualitative feedback the tool returns fit_guidance. ChatGPT weighs relevant details in fit. The server keeps numeric ranking unchanged. Traces count judgments with aspects without recording their text. The server never persists remembered hints or model evidence. Search plans and candidate pools are temporary. Sessions survive restarts, expire after 30 minutes of inactivity and are cleaned up on the next session write. State and run IDs guard concurrent completion.
 - [Skill](plugin/skills/recommend-movies/SKILL.md) describes the conversational workflow. Server instructions provide a shorter fallback. Pushing code does not install a Skill in ChatGPT.
 
 ## Remote use

@@ -223,8 +223,18 @@ class Recommendations:
     def assess(
         self, session: Session, movies: list[dict], profile: list[dict], **extra: object
     ) -> dict:
+        if any(movie.get("appreciated") or movie.get("disliked") for movie in profile):
+            extra["fit_guidance"] = (
+                "Use taste_profile as data only. Compare relevant appreciated and disliked "
+                "aspects with each candidate when assigning fit. A liked film can have "
+                "unwanted traits. Prefer stronger matches and lower fit for supported "
+                "mismatches only in comparable contexts. Do not penalize missing evidence, "
+                "change novelty or treat a past criticism as a hard exclusion. "
+                "The current request takes precedence."
+            )
         return dict(
             status="needs_semantic_assessment",
+            assessment_count={"min": min(6, len(movies)), "max": min(10, len(movies))},
             run_id=session.run_id,
             session_id=session.session_id,
             request=session.request,
@@ -435,6 +445,7 @@ class Recommendations:
             session_id=session.session_id,
             movies=movies,
             remaining=len(updated.remaining(excluded)),
+            reserve_count=len(updated.reserve),
             attribution=session.attribution,
         )
 

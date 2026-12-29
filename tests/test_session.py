@@ -458,3 +458,68 @@ def test_widget_reserve_rechecks_history_offers_and_state():
             assert len(catalog.calls) == 1
 
     asyncio.run(exercise())
+
+
+def test_mixed_feedback_is_soft_context_only_when_personalization_is_enabled():
+    class Mixed(Store):
+        def profile(self):
+            return [
+                dict(
+                    title="Example",
+                    reaction="liked",
+                    appreciated=["atmosphere"],
+                    disliked=["comic ending"],
+                )
+            ], {99: 1}
+
+    async def exercise():
+        store = Mixed()
+        async with Client(server(store, Catalog())) as client:
+            result = await client.call_tool(
+                "start_recommendation",
+                dict(country="IT", provider_ids=[8], prefer=[], avoid=[]),
+            )
+            first = result.structured_content
+            assert first["taste_profile"][0]["reaction"] == "liked"
+            assert first["taste_profile"][0]["disliked"] == ["comic ending"]
+            assert "fit_guidance" in first
+            assert not first["request"]["avoid"]
+            assert "comic ending" not in store.active.model_dump_json()
+            assert first["assessment_count"] == {"min": 6, "max": 10}
+            scores = [
+                dict(
+                    tmdb_id=m["tmdb_id"],
+                    fit=90,
+                    novelty=50,
+                    violates_avoid=False,
+                    evidence="test",
+                )
+                for m in first["candidates"][:8]
+            ]
+            done = (
+                await client.call_tool(
+                    "finish_recommendation",
+                    dict(run_id=first["run_id"], assessments=scores),
+                )
+            ).structured_content
+            assert done["reserve_count"] == 5
+            more = (
+                await client.call_tool(
+                    "more_recommendations", dict(run_id=done["run_id"])
+                )
+            ).structured_content
+            assert more["fit_guidance"] == first["fit_guidance"]
+            private = (
+                await client.call_tool(
+                    "start_recommendation",
+                    dict(
+                        previous_run_id=more["run_id"],
+                        prefer=[],
+                        avoid=[],
+                        personalize=False,
+                    ),
+                )
+            ).structured_content
+            assert "fit_guidance" not in private and not private["taste_profile"]
+
+    asyncio.run(exercise())
