@@ -1,6 +1,6 @@
 # Steerable Recommender System
 
-M3 (0.4.2) is a private single-user movie recommender. ChatGPT supplies conversational context and assesses candidates. Python validates the set, ranks it and stores explicit history in PostgreSQL. There is no separate model API key.
+M3 (0.5.0) is a private single-user movie recommender. ChatGPT supplies conversational context and assesses candidates. Python validates the set, ranks it and stores explicit history in PostgreSQL. There is no separate model API key.
 
 ## Run locally
 
@@ -29,9 +29,19 @@ Connect MCP Inspector over Streamable HTTP at http://127.0.0.1:8787/mcp. The con
 
 After connecting ChatGPT, try “Consigliami un thriller in Italia su Netflix, senza gore, massimo 110 minuti”, “Più insolito, stesso limite”, “Il primo l’ho già visto, dammene un altro”. In a new chat ask what was suggested and what you explicitly marked as seen.
 
+## Selection widget
+
+Use streaming_picker after confirming country to choose between saved and one-time subscriptions. Native form clients can still use configure_streaming. Pass 3–5 short cinematic directions in finish_recommendation. The widget lets users edit multiple choices locally before requesting a new search.
+
+Altre proposte first calls next_cards with the displayed run. It rechecks availability and exclusions against unused ranked IDs and commits the new round atomically. Further assessment, expired sessions and changes in direction require a ChatGPT turn. Refresh movie_history before continuing from the latest cards.
+
+Scelgo questo replaces one pending choice in this single-user pilot. Offer review_choice on return. Only explicit viewing or feedback suppresses a title. Skipping the reminder clears only the matching choice. The additive pending_choice table is created on startup. Free-text prefer, remembered, directions and assessment evidence are omitted from new database records. Explicit avoid, structured filters and session search strategies still need cinematic inputs. Existing rows are untouched.
+
+Run make test-widget with Docker for isolated DOM tests. Check a real ChatGPT client after refreshing tools for host permissions, card sizing, follow-up delivery and automatic continuation. Widget action telemetry uses fixed event names and hashed run references with the existing opt-in tracer.
+
 ## Retrieval
 
-After releasing v0.4.2 refresh tools in ChatGPT and check srs_ping. For a raw lookup pass this optional filters object to discover_available_movies along with country and provider_ids. The same object works in start_recommendation.
+After releasing v0.5.0 refresh tools in ChatGPT and check srs_ping. For a raw lookup pass this optional filters object to discover_available_movies along with country and provider_ids. The same object works in start_recommendation.
 
 ```json
 {"filters":{"director":"Paul Thomas Anderson","year_from":1990,"year_to":2025}}

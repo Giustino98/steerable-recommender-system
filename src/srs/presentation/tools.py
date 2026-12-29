@@ -1,4 +1,5 @@
 import os
+from typing import Literal
 from asyncio import to_thread
 from collections.abc import Callable
 from importlib.resources import files
@@ -23,10 +24,16 @@ FILTER_HELP = (
     "original_language (ISO 639-1), exact English keyword, similar_to (movie title) and similar_year (seed year). "
     "Keep explicit filters on follow-ups unless changed. Never relax silently."
 )
-WIDGET = "ui://cinema/selection-v042.html"
+WIDGET = "ui://cinema/selection-v050.html"
 INSTRUCTIONS = (
     "For recommendations call movie_history first. Use confirmed settings or explicit one-time country and subscriptions. "
-    "When missing, confirm the country and call configure_streaming for selection. Never infer subscriptions or persist guesses. "
+    "When pending_choice exists on a subsequent visit, show review_choice once without blocking the new search. "
+    "When missing confirm country then use streaming_picker. For changes include the existing and new subscriptions as suggestions. "
+    "Start immediately after the user selects platforms. Use explicit temporary overrides without waiting for a save. "
+    "For a change of direction without specifics show direction_picker with 3-5 contextual film options. "
+    "On widget follow-ups read movie_history for the latest matching selection, then immediately start or continue and finish. "
+    "Never offer unverified alternatives or diagnose session failures without a tool error. "
+    "When native forms are preferred call configure_streaming for selection. Never infer subscriptions or persist guesses. "
     "When the user lists subscriptions, offer to save them once and wait for consent. Never switch to web results silently. "
     "Only put explicit current requests in prefer and avoid. For surprise requests use empty lists. Keep inferred context in remembered or private ranking. "
     "On unknown_run read movie_history. Match the same session and retry a replan with active_run_id, never reuse stale assessments. "
@@ -82,6 +89,8 @@ class TraceTools(Middleware):
                 for k in ("candidates", "searches", "providers", "taste_profile")
                 if k in data
             }
+            if name == "widget_action" and data.get("status") == "received":
+                summary["action"] = data["action"]
             if "settings" in data:
                 summary["configured"] = bool(data["settings"])
             if "run_id" in data:
@@ -156,7 +165,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
     def srs_ping() -> dict:
         return {
             "status": "ok",
-            "version": "0.4.2",
+            "version": "0.5.0",
             "stage": "M3",
             "catalog_configured": bool(os.getenv("TMDB_READ_TOKEN", "").strip()),
         }
@@ -208,6 +217,8 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
 
     @mcp.tool(
         annotations={**WRITE, "destructiveHint": True, "openWorldHint": True},
+        app={"visibility": ["app", "model"]},
+        meta={"openai/widgetAccessible": True},
         description="Save country and subscriptions. Confirm country first. Omit provider_ids to show a form. Supply IDs only if the user explicitly confirmed saving them in chat.",
     )
     async def configure_streaming(
@@ -283,7 +294,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         annotations={**WRITE, "openWorldHint": True},
         description=(
             "Start a search using saved platforms unless overridden. For broad requests use plan.strategies with up to 4 distinct keyword (exact English) or similar_to seeds. Put all hard constraints in filters. For a replan supply previous_run_id and repeat current constraints. Use replace_constraints=true only after the user changes hard constraints. Set personalize=false to ignore historical tastes. "
-            "prefer/avoid persist. Use [] for inferred preferences and surprise requests. Put optional tastes in remembered only (max 8 short tags, 60 characters each). Discovery 0 favors fit, 100 novelty. "
+            "Prefer is transient. Avoid persists for explicit exclusions only. Use [] for inferred preferences and surprise requests. Put optional tastes in remembered only (max 8 short tags, 60 characters each). Discovery 0 favors fit, 100 novelty. "
             "Use exclude_ids for this search only. Continue with finish_recommendation. "
             + FILTER_HELP
         ),
@@ -339,15 +350,20 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         description=(
             "Complete a search. Consider the entire pool. Score only the strongest 6–10 distinct IDs or all if fewer. "
             "Fit and novelty are 0–100. Mark violates_avoid for exclusions, fit below 50 for poor matches. "
+            "Supply directions as 3-5 distinct alternative viewing experiences in the user language, max 65 characters each, no personal details. "
             "Give film-specific evidence up to 240 characters in the user's language. "
             "Present only returned movies in order with TMDB and JustWatch attribution."
         ),
     )
-    def finish_recommendation(run_id: str, assessments: list[Assessment]) -> dict:
-        return execute(lambda: service.finish(run_id, assessments))
+    def finish_recommendation(
+        run_id: str, assessments: list[Assessment], directions: list[str] | None = None
+    ) -> dict:
+        return execute(lambda: service.finish(run_id, assessments, directions))
 
     @mcp.tool(
         annotations={**WRITE, "destructiveHint": True},
+        app={"visibility": ["app", "model"]},
+        meta={"openai/widgetAccessible": True},
         description="Save explicit feedback on a recommended ID. Include its run_id when known. Optional aspects.appreciated and aspects.disliked replace previous reasons with short explicit cinematic features. All reactions suppress the film permanently. Never save 'not tonight'.",
     )
     def record_movie_feedback(
@@ -366,3 +382,77 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
     )
     def mark_movies_seen(run_id: str, tmdb_ids: list[int]) -> dict:
         return execute(lambda: service.mark_seen(run_id, tmdb_ids))
+
+    @mcp.tool(
+        annotations=WRITE,
+        app={"visibility": ["app"]},
+        meta={"openai/widgetAccessible": True},
+        description="Show the next already ranked and verified films for this widget.",
+    )
+    def next_cards(run_id: str) -> dict:
+        return execute(lambda: service.next_cards(run_id))
+
+    @mcp.tool(
+        annotations={**WRITE, "destructiveHint": True, "idempotentHint": True},
+        app={"visibility": ["app", "model"]},
+        meta={"openai/widgetAccessible": True},
+        description="Replace tonight's pending choice only on explicit selection. Dismiss only if explicitly skipped. Neither marks watched.",
+    )
+    def choose_movie(run_id: str, tmdb_id: int, dismiss: bool = False) -> dict:
+        return execute(lambda: service.choice(run_id, tmdb_id, dismiss))
+
+    @mcp.tool(
+        annotations=READ,
+        app={"resourceUri": WIDGET},
+        meta={"openai/outputTemplate": WIDGET},
+        description="Offer optional feedback for the pending selection. Continue other requests without waiting.",
+    )
+    def review_choice() -> dict:
+        return dict(status="review", choice=service.history.pending_choice())
+
+    @mcp.tool(
+        annotations=READ,
+        app={"resourceUri": WIDGET},
+        meta={"openai/outputTemplate": WIDGET},
+        description="Show 3-5 concise cinematic alternatives for a change of direction. No personal details.",
+    )
+    def direction_picker(directions: list[str]) -> dict:
+        return dict(status="directions", directions=directions[:5])
+
+    @mcp.tool(
+        annotations=LIVE,
+        app={"resourceUri": WIDGET},
+        meta={"openai/outputTemplate": WIDGET},
+        description="Offer subscriptions to save or use once. Pass proposed full provider_ids only as editable suggestions. Wait for selection.",
+    )
+    def streaming_picker(country: str, provider_ids: list[int] | None = None) -> dict:
+        def picker() -> dict:
+            catalog = service.catalog.providers(country)
+            settings = service.history.settings() or {}
+            saved = (
+                settings.get("provider_ids", [])
+                if settings.get("country") == catalog["country"]
+                else []
+            )
+            return dict(
+                status="platforms",
+                country=catalog["country"],
+                providers=catalog["providers"],
+                selected=saved if provider_ids is None else provider_ids,
+            )
+
+        return execute(picker)
+
+    @mcp.tool(
+        annotations=READ,
+        app={"visibility": ["app"]},
+        meta={"openai/widgetAccessible": True},
+        description="Trace a fixed widget action without content or personal context.",
+    )
+    def widget_action(
+        action: Literal[
+            "change", "refine", "temporary", "handoff", "handoff_failed", "defer"
+        ],
+        run_id: str | None = None,
+    ) -> dict:
+        return dict(status="received", action=action)
