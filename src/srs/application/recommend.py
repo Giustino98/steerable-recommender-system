@@ -8,11 +8,13 @@ from srs.application.retrieval import Catalog, Retrieval
 from srs.domain.filters import MovieFilters
 from srs.domain.intent import country_code
 from srs.domain.recommendations import (
+    MAX_SCORES,
     Aspects,
     Assessment,
     Intent,
     Problem,
     Reaction,
+    assessment_count,
     rank,
 )
 from srs.domain.retrieval import Plan, Session
@@ -234,7 +236,7 @@ class Recommendations:
             )
         return dict(
             status="needs_semantic_assessment",
-            assessment_count={"min": min(6, len(movies)), "max": min(10, len(movies))},
+            assessment_count=assessment_count(len(movies)),
             run_id=session.run_id,
             session_id=session.session_id,
             request=session.request,
@@ -298,7 +300,7 @@ class Recommendations:
                         novelty=a.novelty,
                         violates_avoid=a.violates_avoid,
                     )
-                    for a in assessments[:10]
+                    for a in assessments[:MAX_SCORES]
                 ],
             )
             ranked = rank(set(candidates), assessments, discovery)
@@ -322,43 +324,10 @@ class Recommendations:
                     if a not in selected
                 ],
             )
-        return dict(
-            self.present(session, session, selected, excluded), directions=options
-        )
-
-    def next_cards(self, run_id: str) -> dict:
-        previous = self.history.load(run_id)
-        previous.require("presented")
-        excluded = self.history.excluded()
-        candidates = {m["tmdb_id"]: m for m in previous.remaining(excluded)}
-        selected = [
-            Assessment(
-                tmdb_id=key,
-                fit=fit,
-                novelty=novelty,
-                violates_avoid=False,
-                evidence=(candidates[key].get("overview") or "")[:220]
-                or candidates[key]["title"],
-            )
-            for key, fit, novelty in previous.reserve
-            if key in candidates
-        ]
-        if not selected:
-            raise Problem(
-                "needs_ranking", "Call more_recommendations for the current selection."
-            )
-        session = previous.model_copy(
-            update={"run_id": token_urlsafe(24), "round": previous.round + 1}
-        )
-        observability.session(session.session_id, session.round)
-        return self.present(session, previous, selected, excluded)
+        return dict(self.present(session, selected, excluded), directions=options)
 
     def present(
-        self,
-        session: Session,
-        previous: Session,
-        selected: list[Assessment],
-        excluded: set[int],
+        self, session: Session, selected: list[Assessment], excluded: set[int]
     ) -> dict:
         candidates = {m["tmdb_id"]: m for m in session.pool}
         movies: list[dict] = []
@@ -366,34 +335,27 @@ class Recommendations:
         request = session.request
         with (
             span("tmdb.confirm_availability", "chain") as current,
-            ThreadPoolExecutor(max_workers=3) as executor,
+            ThreadPoolExecutor(max_workers=6) as executor,
         ):
-            inputs(current, ranked_ids=[a.tmdb_id for a in selected], limit=3)
-            checked = []
-            for i in range(0, len(selected), 3):
-                jobs = [
-                    (
-                        a,
-                        executor.submit(
-                            copy_context().run,
-                            self.catalog.details,
-                            candidates[a.tmdb_id],
-                            request["country"],
-                            request["provider_ids"],
-                            request["max_runtime"],
-                        ),
-                    )
-                    for a in selected[i : i + 3]
-                ]
-                for score, job in jobs:
-                    movie = job.result()
-                    checked.append(score.tmdb_id)
-                    if movie is None:
-                        rejected.append(score.tmdb_id)
-                    elif len(movies) < 3:
-                        movies.append(dict(movie, assessment=score.model_dump()))
-                if len(movies) == 3:
-                    break
+            checked = [a.tmdb_id for a in selected]
+            inputs(current, ranked_ids=checked, limit=MAX_SCORES)
+            jobs = [
+                executor.submit(
+                    copy_context().run,
+                    self.catalog.details,
+                    candidates[a.tmdb_id],
+                    request["country"],
+                    request["provider_ids"],
+                    request["max_runtime"],
+                )
+                for a in selected
+            ]
+            for score, job in zip(selected, jobs, strict=True):
+                movie = job.result()
+                if movie is None:
+                    rejected.append(score.tmdb_id)
+                else:
+                    movies.append(dict(movie, assessment=score.model_dump()))
             outputs(
                 current,
                 checked=checked,
@@ -417,23 +379,10 @@ class Recommendations:
             )
             for movie in movies
         ]
-        if not movies and previous.run_id != session.run_id:
-            raise Problem(
-                "needs_ranking", "No available reserve. Reassess the remaining pool."
-            )
-        used = set(rejected) | {m["tmdb_id"] for m in movies}
         updated = session.model_copy(
-            update=dict(
-                state="presented",
-                reserve=[
-                    (a.tmdb_id, a.fit, a.novelty)
-                    for a in selected
-                    if a.tmdb_id not in used
-                ],
-                shown=session.shown + rejected + [m["tmdb_id"] for m in movies],
-            )
+            update=dict(state="presented", shown=session.shown + checked)
         )
-        self.history.save(updated, previous, results)
+        self.history.save(updated, session, results)
         if not movies:
             raise Problem(
                 "no_match",
@@ -443,9 +392,10 @@ class Recommendations:
             status="complete",
             run_id=session.run_id,
             session_id=session.session_id,
-            movies=movies,
+            movies=movies[:3],
+            additional_movies=movies[3:],
+            deck_size=len(movies),
             remaining=len(updated.remaining(excluded)),
-            reserve_count=len(updated.reserve),
             attribution=session.attribution,
         )
 
@@ -457,8 +407,8 @@ class Recommendations:
         return dict(status="dismissed" if dismiss else "chosen")
 
     def mark_seen(self, run_id: str, ids: list[int]) -> dict:
-        if not 1 <= len(ids) <= 3 or len(set(ids)) != len(ids):
-            raise Problem("invalid_selection", "Select one to three distinct films.")
+        if not 1 <= len(ids) <= MAX_SCORES or len(set(ids)) != len(ids):
+            raise Problem("invalid_selection", f"Select 1–{MAX_SCORES} distinct films.")
         session_id, number, inserted = self.history.mark_seen(run_id, ids)
         if session_id:
             observability.session(session_id, number)

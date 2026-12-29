@@ -162,7 +162,7 @@ def test_pool_flow_and_private_traces(monkeypatch):
                     violates_avoid=False,
                     evidence="private",
                 )
-                for m in run["candidates"][:8]
+                for m in run["candidates"][:12]
             ]
             scores[0]["fit"] = 45
             scores[1]["violates_avoid"] = True
@@ -176,13 +176,16 @@ def test_pool_flow_and_private_traces(monkeypatch):
                 "finish_recommendation", run_id=run["run_id"], assessments=scores
             )
             assert len(result["movies"]) == 3
-            assert result["remaining"] == 45
+            assert len(result["additional_movies"]) == 7
+            assert result["deck_size"] == 10
+            assert len(store.active.shown) == 10
+            assert result["remaining"] == 38
             more = await tool("more_recommendations", run_id=run["run_id"])
             assert more["session_id"] == run["session_id"]
             assert len(catalog.calls) == 4
-            assert not {m["tmdb_id"] for m in result["movies"]}.intersection(
-                m["tmdb_id"] for m in more["candidates"]
-            )
+            assert not {
+                m["tmdb_id"] for m in result["movies"] + result["additional_movies"]
+            }.intersection(m["tmdb_id"] for m in more["candidates"])
             catalog.barrier = None
             retry = await tool(
                 "start_recommendation",
@@ -194,9 +197,9 @@ def test_pool_flow_and_private_traces(monkeypatch):
             assert retry["issues"] == [dict(index=0, code="keyword_not_found")]
             assert not retry["taste_profile"]
             assert retry["session_id"] == run["session_id"]
-            assert not {m["tmdb_id"] for m in result["movies"]}.intersection(
-                m["tmdb_id"] for m in retry["candidates"]
-            )
+            assert not {
+                m["tmdb_id"] for m in result["movies"] + result["additional_movies"]
+            }.intersection(m["tmdb_id"] for m in retry["candidates"])
             assert (
                 await tool(
                     "start_recommendation",
@@ -241,7 +244,7 @@ def test_pool_flow_and_private_traces(monkeypatch):
     ranked = json.loads(valid.attributes["langfuse.observation.output"])
     assert [r["reason"] for r in ranked["rejected"]] == ["low_fit", "violates_avoid"]
     assert ranked["ranked"][0]["score"] == 82.5
-    assert len(ranked["ranked"]) == 6
+    assert len(ranked["ranked"]) == 10
     finished = by_id[valid.parent.span_id]
     assert json.loads(finished.attributes["langfuse.observation.input"])[
         "run"
@@ -393,7 +396,7 @@ def test_seen_tool_uses_direct_widget_access():
     asyncio.run(exercise())
 
 
-def test_widget_reserve_rechecks_history_offers_and_state():
+def test_preloaded_deck_checks_history_offers_and_state():
     async def exercise():
         store = Store()
         catalog = Catalog()
@@ -421,8 +424,22 @@ def test_widget_reserve_rechecks_history_offers_and_state():
                     violates_avoid=False,
                     evidence="private",
                 )
-                for i, m in enumerate(run["candidates"][:8])
+                for i, m in enumerate(run["candidates"][:12])
             ]
+            assert (
+                await tool(
+                    "finish_recommendation",
+                    run_id=run["run_id"],
+                    assessments=scores[:7],
+                )
+            )["code"] == "invalid_candidates"
+            store.excluded = lambda: {scores[3]["tmdb_id"]}
+            details = catalog.details
+            catalog.details = lambda movie, *args: (
+                None
+                if movie["tmdb_id"] == scores[4]["tmdb_id"]
+                else details(movie, *args)
+            )
             first = await tool(
                 "finish_recommendation",
                 run_id=run["run_id"],
@@ -431,30 +448,19 @@ def test_widget_reserve_rechecks_history_offers_and_state():
             )
             assert first["directions"] == ["A", "B", "C"]
             assert "private" not in store.active.model_dump_json()
-            initial = store.active
-            store.excluded = lambda: {scores[3]["tmdb_id"]}
-            catalog.details = lambda *args: None
-            assert (await tool("next_cards", run_id=first["run_id"]))[
+            assert first["run_id"] == run["run_id"]
+            assert first["deck_size"] == 10
+            assert [
+                m["tmdb_id"] for m in first["movies"] + first["additional_movies"]
+            ] == [score["tmdb_id"] for score in scores[:3] + scores[5:]]
+            assert (await tool("more_recommendations", run_id=first["run_id"]))[
                 "code"
-            ] == "needs_ranking"
-            assert store.active == initial
-            catalog.details = Catalog().details
-            second = await tool("next_cards", run_id=first["run_id"])
-            assert second["session_id"] == first["session_id"]
-            assert [m["tmdb_id"] for m in second["movies"]] == [
-                s["tmdb_id"] for s in scores[4:7]
-            ]
-            assert (await tool("next_cards", run_id=first["run_id"]))[
-                "code"
-            ] == "unknown_run"
-            third = await tool("next_cards", run_id=second["run_id"])
-            assert len(third["movies"]) == 1
-            assert (await tool("next_cards", run_id=third["run_id"]))[
-                "code"
-            ] == "needs_ranking"
-            assert (await tool("more_recommendations", run_id=third["run_id"]))[
-                "status"
-            ] == "needs_semantic_assessment"
+            ] == "pool_exhausted"
+            assert (
+                await tool(
+                    "finish_recommendation", run_id=first["run_id"], assessments=scores
+                )
+            )["code"] == "unknown_run"
             assert len(catalog.calls) == 1
 
     asyncio.run(exercise())
@@ -477,7 +483,13 @@ def test_mixed_feedback_is_soft_context_only_when_personalization_is_enabled():
         async with Client(server(store, Catalog())) as client:
             result = await client.call_tool(
                 "start_recommendation",
-                dict(country="IT", provider_ids=[8], prefer=[], avoid=[]),
+                dict(
+                    country="IT",
+                    provider_ids=[8],
+                    prefer=[],
+                    avoid=[],
+                    plan={"strategies": [{"keyword": "1"}, {"keyword": "2"}]},
+                ),
             )
             first = result.structured_content
             assert first["taste_profile"][0]["reaction"] == "liked"
@@ -485,7 +497,7 @@ def test_mixed_feedback_is_soft_context_only_when_personalization_is_enabled():
             assert "fit_guidance" in first
             assert not first["request"]["avoid"]
             assert "comic ending" not in store.active.model_dump_json()
-            assert first["assessment_count"] == {"min": 6, "max": 10}
+            assert first["assessment_count"] == {"min": 12, "max": 16}
             scores = [
                 dict(
                     tmdb_id=m["tmdb_id"],
@@ -494,7 +506,7 @@ def test_mixed_feedback_is_soft_context_only_when_personalization_is_enabled():
                     violates_avoid=False,
                     evidence="test",
                 )
-                for m in first["candidates"][:8]
+                for m in first["candidates"][:12]
             ]
             done = (
                 await client.call_tool(
@@ -502,7 +514,7 @@ def test_mixed_feedback_is_soft_context_only_when_personalization_is_enabled():
                     dict(run_id=first["run_id"], assessments=scores),
                 )
             ).structured_content
-            assert done["reserve_count"] == 5
+            assert done["deck_size"] == 12
             more = (
                 await client.call_tool(
                     "more_recommendations", dict(run_id=done["run_id"])
