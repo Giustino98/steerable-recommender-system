@@ -20,6 +20,9 @@ from srs.observability import film, inputs, outputs, span
 
 
 class History(Protocol):
+    def pending_choice(self) -> dict | None: ...
+    def choose(self, run_id: str, tmdb_id: int) -> None: ...
+    def dismiss(self, run_id: str, tmdb_id: int) -> None: ...
     def settings(self) -> dict | None: ...
     def configure(self, settings: dict) -> None: ...
     def profile(self) -> tuple[list[dict], dict[int, int]]: ...
@@ -68,9 +71,10 @@ class Recommendations:
         settings = self.history.settings()
         return dict(
             searches=self.history.recent(),
+            pending_choice=self.history.pending_choice(),
             settings=settings,
             taste_profile=self.history.profile()[0],
-            next_tool="start_recommendation" if settings else "configure_streaming",
+            next_tool="start_recommendation" if settings else "streaming_picker",
         )
 
     def configure(self, country: str, providers: list[dict], ids: list[int]) -> dict:
@@ -155,7 +159,7 @@ class Recommendations:
             genre_ids=genre_ids,
             max_runtime=max_runtime,
             filters=(filters or MovieFilters()).model_dump(exclude_none=True),
-            prefer=intent.prefer,
+            prefer=(),
             avoid=intent.avoid,
             discovery=intent.discovery,
             personalize=personalize,
@@ -211,6 +215,7 @@ class Recommendations:
             session,
             session.pool,
             profile,
+            current_preferences=intent.prefer,
             hints=intent.hints if personalize else (),
             issues=catalog["issues"],
         )
@@ -253,9 +258,19 @@ class Recommendations:
         self.history.save(session, previous)
         return self.assess(session, remaining, profile)
 
-    def finish(self, run_id: str, assessments: list[Assessment]) -> dict:
+    def finish(
+        self,
+        run_id: str,
+        assessments: list[Assessment],
+        directions: list[str] | None = None,
+    ) -> dict:
         session = self.history.load(run_id)
         session.require("assessing")
+        options = list(dict.fromkeys(x.strip() for x in directions or [] if x.strip()))
+        if len(options) > 5 or any(len(x) > 65 for x in options):
+            raise Problem(
+                "invalid_directions", "Use up to five short cinematic alternatives."
+            )
         observability.session(session.session_id, session.round)
         candidates = {m["tmdb_id"]: m for m in session.pool}
         discovery = session.request["discovery"]
@@ -297,6 +312,45 @@ class Recommendations:
                     if a not in selected
                 ],
             )
+        return dict(
+            self.present(session, session, selected, excluded), directions=options
+        )
+
+    def next_cards(self, run_id: str) -> dict:
+        previous = self.history.load(run_id)
+        previous.require("presented")
+        excluded = self.history.excluded()
+        candidates = {m["tmdb_id"]: m for m in previous.remaining(excluded)}
+        selected = [
+            Assessment(
+                tmdb_id=key,
+                fit=fit,
+                novelty=novelty,
+                violates_avoid=False,
+                evidence=(candidates[key].get("overview") or "")[:220]
+                or candidates[key]["title"],
+            )
+            for key, fit, novelty in previous.reserve
+            if key in candidates
+        ]
+        if not selected:
+            raise Problem(
+                "needs_ranking", "Call more_recommendations for the current selection."
+            )
+        session = previous.model_copy(
+            update={"run_id": token_urlsafe(24), "round": previous.round + 1}
+        )
+        observability.session(session.session_id, session.round)
+        return self.present(session, previous, selected, excluded)
+
+    def present(
+        self,
+        session: Session,
+        previous: Session,
+        selected: list[Assessment],
+        excluded: set[int],
+    ) -> dict:
+        candidates = {m["tmdb_id"]: m for m in session.pool}
         movies: list[dict] = []
         rejected = []
         request = session.request
@@ -353,13 +407,23 @@ class Recommendations:
             )
             for movie in movies
         ]
+        if not movies and previous.run_id != session.run_id:
+            raise Problem(
+                "needs_ranking", "No available reserve. Reassess the remaining pool."
+            )
+        used = set(rejected) | {m["tmdb_id"] for m in movies}
         updated = session.model_copy(
             update=dict(
                 state="presented",
+                reserve=[
+                    (a.tmdb_id, a.fit, a.novelty)
+                    for a in selected
+                    if a.tmdb_id not in used
+                ],
                 shown=session.shown + rejected + [m["tmdb_id"] for m in movies],
             )
         )
-        self.history.save(updated, session, results)
+        self.history.save(updated, previous, results)
         if not movies:
             raise Problem(
                 "no_match",
@@ -367,12 +431,19 @@ class Recommendations:
             )
         return dict(
             status="complete",
-            run_id=run_id,
+            run_id=session.run_id,
             session_id=session.session_id,
             movies=movies,
             remaining=len(updated.remaining(excluded)),
             attribution=session.attribution,
         )
+
+    def choice(self, run_id: str, tmdb_id: int, dismiss: bool = False) -> dict:
+        if dismiss:
+            self.history.dismiss(run_id, tmdb_id)
+        else:
+            self.history.choose(run_id, tmdb_id)
+        return dict(status="dismissed" if dismiss else "chosen")
 
     def mark_seen(self, run_id: str, ids: list[int]) -> dict:
         if not 1 <= len(ids) <= 3 or len(set(ids)) != len(ids):

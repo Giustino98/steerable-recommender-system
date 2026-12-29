@@ -16,7 +16,7 @@ def test_mcp_tools(monkeypatch):
     db = PostgresHistory()
     with db.connect() as conn:
         conn.execute(
-            "TRUNCATE searches, feedback, user_settings, recommendation_sessions"
+            "TRUNCATE pending_choice, searches, feedback, user_settings, recommendation_sessions"
         )
 
     def sample(country, providers, genres, runtime, filters, excluded):
@@ -92,6 +92,19 @@ def test_mcp_tools(monkeypatch):
             assert (await call("record_movie_feedback", tmdb_id=90, reaction="seen"))[
                 "code"
             ] == "unknown_movie"
+            choice = dict(run_id=run["run_id"], tmdb_id=7)
+            assert (await call("choose_movie", run_id=run["run_id"], tmdb_id=90))[
+                "code"
+            ] == "invalid_selection"
+            for _ in range(2):
+                assert (await call("choose_movie", **choice))["status"] == "chosen"
+            assert (await call("review_choice"))["choice"] == dict(
+                **choice, title="Example"
+            )
+            assert not db.excluded()
+            await call("choose_movie", **choice, dismiss=True)
+            assert not db.pending_choice()
+            await call("choose_movie", **choice)
             for reaction in ["seen", "liked"]:
                 assert (
                     await call("record_movie_feedback", tmdb_id=7, reaction=reaction)
@@ -107,6 +120,8 @@ def test_mcp_tools(monkeypatch):
                 "code"
             ] == "pool_exhausted"
             assert history["searches"][0]["request"]["filters"] == query["filters"]
+            assert not history["pending_choice"]
+            assert "retro" not in str(history)
             assert "ephemeral" not in str(history)
             assert history["searches"][0]["movies"][0]["reaction"] == "liked"
             assert (await call("start_recommendation", **query))[
@@ -165,7 +180,9 @@ def test_seen_batch_is_atomic_and_preserves_feedback():
         attribution="",
     )
     with db.connect() as conn:
-        conn.execute("TRUNCATE searches, feedback, recommendation_sessions")
+        conn.execute(
+            "TRUNCATE pending_choice, searches, feedback, recommendation_sessions"
+        )
     db.save(run, None, [dict(tmdb_id=i, title=f"Film {i}") for i in [101, 102, 103]])
     db.react(101, "liked", Aspects(appreciated=["quiet"]), run.run_id)
 

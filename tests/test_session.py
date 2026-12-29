@@ -17,6 +17,9 @@ from srs.presentation.tools import WIDGET, register_tools
 
 
 class Store:
+    def pending_choice(self):
+        return None
+
     preferences = None
     active = None
 
@@ -386,5 +389,72 @@ def test_seen_tool_uses_direct_widget_access():
             assert reply.structured_content == dict(
                 status="saved", added=1, preserved=1
             )
+
+    asyncio.run(exercise())
+
+
+def test_widget_reserve_rechecks_history_offers_and_state():
+    async def exercise():
+        store = Store()
+        catalog = Catalog()
+        async with Client(server(store, catalog)) as client:
+
+            async def tool(name, **args):
+                return (await client.call_tool(name, args)).structured_content
+
+            picker = await tool("streaming_picker", country="IT", provider_ids=[8, 9])
+            assert picker["selected"] == [8, 9] and not store.preferences
+            run = await tool(
+                "start_recommendation",
+                country="IT",
+                provider_ids=[8],
+                prefer=["transient"],
+                avoid=[],
+            )
+            assert "transient" not in store.active.model_dump_json()
+            assert run["current_preferences"] == ["transient"]
+            scores = [
+                dict(
+                    tmdb_id=m["tmdb_id"],
+                    fit=95 - i,
+                    novelty=60,
+                    violates_avoid=False,
+                    evidence="private",
+                )
+                for i, m in enumerate(run["candidates"][:8])
+            ]
+            first = await tool(
+                "finish_recommendation",
+                run_id=run["run_id"],
+                assessments=scores,
+                directions=["A", "B", "C"],
+            )
+            assert first["directions"] == ["A", "B", "C"]
+            assert "private" not in store.active.model_dump_json()
+            initial = store.active
+            store.excluded = lambda: {scores[3]["tmdb_id"]}
+            catalog.details = lambda *args: None
+            assert (await tool("next_cards", run_id=first["run_id"]))[
+                "code"
+            ] == "needs_ranking"
+            assert store.active == initial
+            catalog.details = Catalog().details
+            second = await tool("next_cards", run_id=first["run_id"])
+            assert second["session_id"] == first["session_id"]
+            assert [m["tmdb_id"] for m in second["movies"]] == [
+                s["tmdb_id"] for s in scores[4:7]
+            ]
+            assert (await tool("next_cards", run_id=first["run_id"]))[
+                "code"
+            ] == "unknown_run"
+            third = await tool("next_cards", run_id=second["run_id"])
+            assert len(third["movies"]) == 1
+            assert (await tool("next_cards", run_id=third["run_id"]))[
+                "code"
+            ] == "needs_ranking"
+            assert (await tool("more_recommendations", run_id=third["run_id"]))[
+                "status"
+            ] == "needs_semantic_assessment"
+            assert len(catalog.calls) == 1
 
     asyncio.run(exercise())

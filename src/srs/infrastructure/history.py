@@ -44,6 +44,11 @@ class PostgresHistory:
                     WHERE s.results @> jsonb_build_array(jsonb_build_object('tmdb_id',f.tmdb_id))
                     ORDER BY s.sequence DESC LIMIT 1
                 ) WHERE f.run_id IS NULL;
+                CREATE TABLE IF NOT EXISTS pending_choice (
+                    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                    run_id text NOT NULL,
+                    tmdb_id bigint NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS user_settings (
                     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
                     settings jsonb NOT NULL
@@ -60,6 +65,41 @@ class PostgresHistory:
 
     def connect(self) -> psycopg.Connection:
         return psycopg.connect(self.url, connect_timeout=5)
+
+    def choose(self, run_id: str, tmdb_id: int) -> None:
+        with self.connect() as db:
+            changed = db.execute(
+                """
+                INSERT INTO pending_choice(run_id,tmdb_id)
+                SELECT run_id,%s FROM searches WHERE run_id=%s AND results @> %s
+                AND NOT EXISTS (SELECT 1 FROM feedback WHERE tmdb_id=%s)
+                ON CONFLICT(singleton) DO UPDATE SET run_id=excluded.run_id, tmdb_id=excluded.tmdb_id
+            """,
+                (tmdb_id, run_id, Jsonb([{"tmdb_id": tmdb_id}]), tmdb_id),
+            )
+            if not changed.rowcount:
+                raise Problem(
+                    "invalid_selection",
+                    "Choose an unwatched movie from this selection.",
+                )
+
+    def dismiss(self, run_id: str, tmdb_id: int) -> None:
+        with self.connect() as db:
+            db.execute(
+                "DELETE FROM pending_choice WHERE run_id=%s AND tmdb_id=%s",
+                (run_id, tmdb_id),
+            )
+
+    def pending_choice(self) -> dict | None:
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT p.run_id,p.tmdb_id,item->>'title' FROM pending_choice p
+                JOIN searches s USING(run_id)
+                CROSS JOIN LATERAL jsonb_array_elements(s.results) item
+                WHERE (item->>'tmdb_id')::bigint=p.tmdb_id
+                AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.tmdb_id=p.tmdb_id)
+            """).fetchone()
+            return dict(run_id=row[0], tmdb_id=row[1], title=row[2]) if row else None
 
     def settings(self) -> dict | None:
         with self.connect() as db:
@@ -242,6 +282,7 @@ class PostgresHistory:
             """,
                 (run_id, ids),
             ).fetchall()
+            db.execute("DELETE FROM pending_choice WHERE tmdb_id=ANY(%s)", (ids,))
             return row[0], row[1] or 1, [r[0] for r in inserted]
 
     def react(
@@ -281,4 +322,5 @@ class PostgresHistory:
                     aspects is None,
                 ),
             )
+            db.execute("DELETE FROM pending_choice WHERE tmdb_id=%s", (tmdb_id,))
             return row[1], row[2] or 1

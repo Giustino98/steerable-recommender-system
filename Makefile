@@ -26,3 +26,7 @@ db-ui-stop:
 .PHONY: export-examples
 export-examples:
 	@docker compose exec -T srs python - < scripts/export_examples.py
+
+.PHONY: test-widget
+test-widget:
+	docker run --rm -v "$(CURDIR):/repo:ro" -w /repo node:24-alpine sh -ec 'npm install --prefix /tmp/widget --ignore-scripts --no-audit --no-fund jsdom@31.3.0 && NODE_PATH=/tmp/widget/node_modules node --test tests/widget.cjs'
