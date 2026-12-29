@@ -14,7 +14,7 @@ from srs.domain.intent import InvalidInput, context_probe
 from srs.domain.recommendations import Aspects, Assessment, Intent, Problem, Reaction
 from srs.domain.retrieval import Plan
 from srs.infrastructure import tmdb
-from srs.observability import span
+from srs.observability import film, inputs, outputs, run_reference, span
 
 FILTER_HELP = (
     "Use filters.director for a film directed by someone (e.g. Paul Thomas Anderson), "
@@ -44,13 +44,51 @@ class TraceTools(Middleware):
         context: MiddlewareContext[CallToolRequestParams],
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        with span("mcp." + context.message.name, root=True) as current:
-            result = await call_next(context)
-            data = result.structured_content
-            if isinstance(data, dict):
-                current.set_attribute(
-                    "outcome", data.get("code", data.get("status", "ok"))
+        name = context.message.name
+        args = context.message.arguments or {}
+        with span("mcp." + name, "tool", root=True) as current:
+            run = args.get("run_id") or args.get("previous_run_id")
+            counts = {
+                key: len(args[key])
+                for key in (
+                    "prefer",
+                    "avoid",
+                    "assessments",
+                    "provider_ids",
+                    "genre_ids",
+                    "exclude_ids",
                 )
+                if isinstance(args.get(key), list)
+            }
+            inputs(
+                current,
+                tool=name,
+                counts=counts,
+                run=run_reference(run) if isinstance(run, str) else None,
+            )
+            result = await call_next(context)
+            data = result.structured_content or {}
+            outcome = data.get(
+                "code", data.get("status", "failed" if result.is_error else "ok")
+            )
+            current.set_attribute("outcome", outcome)
+            summary: dict[str, object] = {
+                k: len(data[k])
+                for k in ("candidates", "searches", "providers", "taste_profile")
+                if k in data
+            }
+            if "settings" in data:
+                summary["configured"] = bool(data["settings"])
+            if "run_id" in data:
+                summary["run"] = run_reference(data["run_id"])
+            if "movies" in data:
+                summary["movies"] = [film(m) for m in data["movies"]]
+            for key in ("remaining", "next_tool", "issues", "reaction", "version"):
+                if key in data:
+                    summary[key] = data[key]
+            if data.get("status") == "error":
+                current.set_attribute("langfuse.observation.level", "WARNING")
+            outputs(current, outcome=outcome, **summary)
             return result
 
 
@@ -105,7 +143,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
     def srs_ping() -> dict:
         return {
             "status": "ok",
-            "version": "0.4.0",
+            "version": "0.4.1",
             "stage": "M3",
             "catalog_configured": bool(os.getenv("TMDB_READ_TOKEN", "").strip()),
         }

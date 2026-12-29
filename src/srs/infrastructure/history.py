@@ -6,6 +6,7 @@ from psycopg.types.json import Jsonb
 
 from srs.domain.recommendations import Aspects, Problem, Reaction
 from srs.domain.retrieval import Session
+from srs.observability import inputs, outputs, run_reference, span
 
 
 def stale() -> Problem:
@@ -121,6 +122,18 @@ class PostgresHistory:
             return {row[0] for row in db.execute("SELECT tmdb_id FROM feedback")}
 
     def load(self, run_id: str) -> Session:
+        with span("session.load", "retriever") as current:
+            inputs(current, run=run_reference(run_id))
+            session = self._load(run_id)
+            outputs(
+                current,
+                state=session.state,
+                round=session.round,
+                pool_size=len(session.pool),
+            )
+            return session
+
+    def _load(self, run_id: str) -> Session:
         with self.connect() as db:
             row = db.execute(
                 """
@@ -133,6 +146,27 @@ class PostgresHistory:
         return Session.model_validate(row[0])
 
     def save(
+        self,
+        session: Session,
+        previous: Session | None,
+        results: list[dict] | None = None,
+    ) -> None:
+        with span("session.save", "tool") as current:
+            inputs(
+                current,
+                previous=previous.state if previous else None,
+                next_state=session.state,
+                round=session.round,
+            )
+            self._save(session, previous, results)
+            outputs(
+                current,
+                run=run_reference(session.run_id),
+                pool_size=len(session.pool),
+                results=len(results or []),
+            )
+
+    def _save(
         self,
         session: Session,
         previous: Session | None,

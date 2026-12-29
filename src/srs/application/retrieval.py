@@ -6,7 +6,7 @@ from srs.domain.filters import MovieFilters
 from srs.domain.intent import country_code
 from srs.domain.recommendations import Problem
 from srs.domain.retrieval import Plan, combine, prioritize
-from srs.observability import span
+from srs.observability import film, inputs, outputs, span
 
 
 class Catalog(Protocol):
@@ -60,15 +60,22 @@ class Retrieval:
         self.catalog.validate_constraints(providers, genres, runtime)
 
         def fetch(index: int, query: MovieFilters) -> tuple[list[dict], str | None]:
-            with span("tmdb.strategy") as current:
+            with span("tmdb.strategy", "retriever") as current:
                 current.set_attribute("strategy.index", index)
-                current.set_attribute(
-                    "strategy.type",
+                kind = (
                     "similar"
                     if query.similar_to
                     else "keyword"
                     if query.keyword
-                    else "discover",
+                    else "discover"
+                )
+                current.set_attribute("strategy.type", kind)
+                inputs(
+                    current,
+                    index=index,
+                    method=kind,
+                    filters=list(query.model_dump(exclude_none=True)),
+                    limit=50,
                 )
                 try:
                     items = self.catalog.sample(
@@ -87,10 +94,16 @@ class Retrieval:
                     ):
                         raise
                     current.set_attribute("strategy.problem", exc.code)
+                    outputs(current, status="unresolved", code=exc.code)
                     return [], exc.code
                 current.set_attribute("candidates.sampled", len(items))
                 ordered = prioritize(
                     [m for m in items if m["id"] not in excluded], affinity
+                )
+                outputs(
+                    current,
+                    sampled=len(items),
+                    ordered_ids=[item["id"] for item in ordered],
                 )
                 return ordered, None
 
@@ -110,7 +123,12 @@ class Retrieval:
                 "Choose exact English keywords or unambiguous seed titles. Preserve all explicit filters.",
             )
 
-        with span("tmdb.verify_pool") as current:
+        with span("tmdb.verify_pool", "chain") as current:
+            inputs(
+                current,
+                candidates_per_strategy=[len(group) for group in groups],
+                target_per_strategy=12,
+            )
             verified: dict[tuple[int, bool, int | None], dict | None] = {}
             with ThreadPoolExecutor(max_workers=6) as executor:
                 for offset in range(0, 24, 6):
@@ -128,6 +146,7 @@ class Retrieval:
                             key = verification_key(item)
                             if key not in verified and key not in batch:
                                 batch[key] = executor.submit(
+                                    copy_context().run,
                                     self.catalog.verify,
                                     item,
                                     country,
@@ -148,6 +167,12 @@ class Retrieval:
             current.set_attribute(
                 "candidates.unavailable_or_filtered",
                 sum(m is None for m in verified.values()),
+            )
+            outputs(
+                current,
+                checked=len(verified),
+                rejected_ids=[key[0] for key, v in verified.items() if v is None],
+                pool=[film(m) for m in pool],
             )
             current.set_attribute("pool.size", len(pool))
             current.set_attribute(

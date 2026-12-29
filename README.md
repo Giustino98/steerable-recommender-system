@@ -1,6 +1,6 @@
 # Steerable Recommender System
 
-M3 (0.4.0) is a private single-user movie recommender. ChatGPT supplies conversational context and assesses candidates. Python validates the set, ranks it and stores explicit history in PostgreSQL. There is no separate model API key.
+M3 (0.4.1) is a private single-user movie recommender. ChatGPT supplies conversational context and assesses candidates. Python validates the set, ranks it and stores explicit history in PostgreSQL. There is no separate model API key.
 
 ## Run locally
 
@@ -31,7 +31,7 @@ After connecting ChatGPT, try “Consigliami un thriller in Italia su Netflix, s
 
 ## Retrieval
 
-After releasing v0.4.0 refresh tools in ChatGPT and check srs_ping. For a raw lookup pass this optional filters object to discover_available_movies along with country and provider_ids. The same object works in start_recommendation.
+After releasing v0.4.1 refresh tools in ChatGPT and check srs_ping. For a raw lookup pass this optional filters object to discover_available_movies along with country and provider_ids. The same object works in start_recommendation.
 
 ```json
 {"filters":{"director":"Paul Thomas Anderson","year_from":1990,"year_to":2025}}

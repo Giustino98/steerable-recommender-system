@@ -1,4 +1,5 @@
 import os
+import re
 from collections.abc import Iterator
 from functools import cache
 from itertools import islice
@@ -9,6 +10,7 @@ import httpx
 from srs.domain.filters import MovieFilters
 from srs.domain.intent import InvalidInput, country_code
 from srs.domain.recommendations import Problem
+from srs.observability import inputs, outputs, span
 
 BASE = "https://api.themoviedb.org/3"
 ATTRIBUTION = "This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming availability data provided by JustWatch via TMDB."
@@ -22,6 +24,20 @@ def client() -> httpx.Client:
 
 
 def request(path: str, params: dict[str, object]) -> dict:
+    route = re.sub(r"/[0-9]+(?=/|$)", "/{id}", path)
+    with span("tmdb.get " + route, "tool") as current:
+        inputs(current, method="GET", route=route, page=params.get("page"))
+        data = fetch(path, params)
+        results = data.get("results")
+        outputs(
+            current,
+            status="ok",
+            count=len(results) if isinstance(results, list) else None,
+        )
+        return data
+
+
+def fetch(path: str, params: dict[str, object]) -> dict:
     token = os.environ.get("TMDB_READ_TOKEN", "").strip()
     if not token:
         raise RuntimeError(

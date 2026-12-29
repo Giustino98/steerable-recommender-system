@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from secrets import token_urlsafe
 from typing import Protocol
 
@@ -15,6 +16,7 @@ from srs.domain.recommendations import (
     rank,
 )
 from srs.domain.retrieval import Plan, Session
+from srs.observability import film, inputs, outputs, span
 
 
 class History(Protocol):
@@ -144,7 +146,7 @@ class Recommendations:
             )
         if personalize is None:
             personalize = settings.get("personalize", True)
-        request = dict(
+        request: dict = dict(
             country=country,
             provider_ids=provider_ids,
             genre_ids=genre_ids,
@@ -160,10 +162,31 @@ class Recommendations:
         observability.session(session_id, number)
         plan = plan or Plan()
         shown = (previous.shown if previous else []) + exclude_ids
-        with observability.span("profile.read"):
+        with span("profile.read", "retriever") as current:
+            inputs(
+                current,
+                personalize=personalize,
+                previously_shown_or_excluded=len(shown),
+            )
             profile, affinity = self.history.profile() if personalize else ([], {})
             excluded = self.history.excluded().union(shown)
-        catalog = self.retrieval.search(plan, request, excluded, affinity)
+            outputs(
+                current,
+                judgments=len(profile),
+                genre_weights=len(affinity),
+                excluded=len(excluded),
+            )
+        with span("retrieval.plan", "chain") as current:
+            inputs(
+                current,
+                strategies=len(plan.strategies) or 1,
+                filters=list(request["filters"]),
+                providers=len(provider_ids),
+                max_runtime=max_runtime,
+                genres=len(genre_ids),
+            )
+            catalog = self.retrieval.search(plan, request, excluded, affinity)
+            outputs(current, pool_size=len(catalog["movies"]), issues=catalog["issues"])
         if not catalog["movies"]:
             raise Problem(
                 "no_candidates",
@@ -232,26 +255,60 @@ class Recommendations:
         session.require("assessing")
         observability.session(session.session_id, session.round)
         candidates = {m["tmdb_id"]: m for m in session.pool}
-        with observability.span("ranking.validate") as current:
-            ranked = rank(set(candidates), assessments, session.request["discovery"])
+        discovery = session.request["discovery"]
+        with span("ranking.validate", "evaluator") as current:
+            inputs(
+                current,
+                discovery=discovery,
+                pool_size=len(candidates),
+                submitted=[
+                    dict(
+                        film(candidates[a.tmdb_id])
+                        if a.tmdb_id in candidates
+                        else {"unknown": True},
+                        fit=a.fit,
+                        novelty=a.novelty,
+                        violates_avoid=a.violates_avoid,
+                    )
+                    for a in assessments[:10]
+                ],
+            )
+            ranked = rank(set(candidates), assessments, discovery)
             excluded = self.history.excluded()
             selected = [a for a in ranked if a.tmdb_id not in excluded]
             current.set_attribute("ranking.submitted", len(assessments))
             current.set_attribute("ranking.eligible", len(selected))
-            current.set_attribute("ranking.fit", [a.fit for a in assessments])
-            current.set_attribute("ranking.novelty", [a.novelty for a in assessments])
+            outputs(
+                current,
+                ranked=[
+                    dict(
+                        film(candidates[a.tmdb_id]),
+                        position=i,
+                        score=a.weighted_score(discovery) / 100,
+                    )
+                    for i, a in enumerate(selected, 1)
+                ],
+                rejected=[
+                    dict(tmdb_id=a.tmdb_id, reason=a.rejection() or "history")
+                    for a in assessments
+                    if a not in selected
+                ],
+            )
         movies: list[dict] = []
         rejected = []
         request = session.request
         with (
-            observability.span("tmdb.confirm_availability") as current,
+            span("tmdb.confirm_availability", "chain") as current,
             ThreadPoolExecutor(max_workers=3) as executor,
         ):
+            inputs(current, ranked_ids=[a.tmdb_id for a in selected], limit=3)
+            checked = []
             for i in range(0, len(selected), 3):
                 jobs = [
                     (
                         a,
                         executor.submit(
+                            copy_context().run,
                             self.catalog.details,
                             candidates[a.tmdb_id],
                             request["country"],
@@ -263,12 +320,19 @@ class Recommendations:
                 ]
                 for score, job in jobs:
                     movie = job.result()
+                    checked.append(score.tmdb_id)
                     if movie is None:
                         rejected.append(score.tmdb_id)
                     elif len(movies) < 3:
                         movies.append(dict(movie, assessment=score.model_dump()))
                 if len(movies) == 3:
                     break
+            outputs(
+                current,
+                checked=checked,
+                unavailable=rejected,
+                returned=[film(m) for m in movies],
+            )
             current.set_attribute("ranking.selected", len(movies))
             current.set_attribute(
                 "ranking.source_indices",

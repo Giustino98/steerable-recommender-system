@@ -25,6 +25,7 @@ services:
       TMDB_READ_TOKEN: ${TMDB_READ_TOKEN:-}
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      SRS_TRACE_CATALOG_TITLES: ${SRS_TRACE_CATALOG_TITLES:-false}
       DATABASE_URL: postgresql://srs:local-dev-only@db:5432/srs
     init: true
 

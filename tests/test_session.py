@@ -96,6 +96,7 @@ def server(store, catalog):
 
 
 def test_pool_flow_and_private_traces(monkeypatch):
+    monkeypatch.delenv("SRS_TRACE_CATALOG_TITLES", raising=False)
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -160,6 +161,8 @@ def test_pool_flow_and_private_traces(monkeypatch):
                 )
                 for m in run["candidates"][:8]
             ]
+            scores[0]["fit"] = 45
+            scores[1]["violates_avoid"] = True
             bad = await tool(
                 "finish_recommendation",
                 run_id=run["run_id"],
@@ -198,15 +201,54 @@ def test_pool_flow_and_private_traces(monkeypatch):
                     plan={"strategies": [{"keyword": "missing"}]},
                 )
             )["code"] == "unresolved_plan"
-            return run["session_id"]
+            return run["session_id"], run["run_id"], scores
 
-    key = asyncio.run(exercise())
+    key, run_id, scores = asyncio.run(exercise())
     spans = exporter.get_finished_spans()
     assert (
         len([s for s in spans if s.attributes.get("langfuse.session.id") == key]) >= 4
     )
     assert len([s for s in spans if s.name == "tmdb.strategy" and s.parent]) == 7
-    assert "private" not in json.dumps([s.to_json() for s in spans])
+    encoded = json.dumps([s.to_json() for s in spans])
+    for secret in ("private", "Film", "dreamlike", "PTA", run_id):
+        assert secret not in encoded
+    by_id = {s.context.span_id: s for s in spans}
+    for s in spans:
+        if s.name == "tmdb.strategy":
+            parent = by_id[s.parent.span_id]
+            assert parent.name == "retrieval.plan"
+            root = by_id[parent.parent.span_id]
+            assert root.name == "mcp.start_recommendation"
+            assert root.context.trace_id == s.context.trace_id
+            assert root.attributes["langfuse.observation.type"] == "tool"
+            assert parent.attributes["langfuse.observation.type"] == "chain"
+            assert s.attributes["langfuse.observation.type"] == "retriever"
+    invalid, valid = [s for s in spans if s.name == "ranking.validate"]
+    assert valid.attributes["langfuse.observation.type"] == "evaluator"
+    assert (
+        json.loads(invalid.attributes["langfuse.observation.output"])["code"]
+        == "invalid_candidates"
+    )
+    assert (
+        json.loads(valid.attributes["langfuse.observation.input"])["submitted"][0][
+            "tmdb_id"
+        ]
+        == scores[0]["tmdb_id"]
+    )
+    ranked = json.loads(valid.attributes["langfuse.observation.output"])
+    assert [r["reason"] for r in ranked["rejected"]] == ["low_fit", "violates_avoid"]
+    assert ranked["ranked"][0]["score"] == 82.5
+    assert len(ranked["ranked"]) == 6
+    finished = by_id[valid.parent.span_id]
+    assert json.loads(finished.attributes["langfuse.observation.input"])[
+        "run"
+    ] == observability.run_reference(run_id)
+    assert [
+        r["tmdb_id"]
+        for r in json.loads(finished.attributes["langfuse.observation.output"])[
+            "movies"
+        ]
+    ] == [r["tmdb_id"] for r in ranked["ranked"][:3]]
 
 
 @pytest.mark.parametrize("action", ["accept", "decline", "cancel"])
@@ -286,3 +328,40 @@ def test_failed_plan_keeps_previous_session_and_hard_filters():
     assert second["request"]["filters"] == {"director": "PTA"}
     assert second["request"]["max_runtime"] == 100
     assert second["request"]["genre_ids"] == [3]
+
+
+def test_catalog_titles_are_explicit_opt_in(monkeypatch):
+    movie = {
+        "tmdb_id": 13,
+        "title": "Fixture",
+        "overview": "secret",
+        "assessment": {"evidence": "secret"},
+    }
+    monkeypatch.setenv("SRS_TRACE_CATALOG_TITLES", "true")
+    assert observability.film(movie) == dict(tmdb_id=13, title="Fixture", strategies=[])
+
+
+def test_outbound_span_has_route_without_params_or_exception_message(monkeypatch):
+    from srs.infrastructure import tmdb
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(observability, "_tracer", provider.get_tracer("test"))
+
+    def fail(path, params):
+        raise ConnectionError("secret message")
+
+    monkeypatch.setattr(tmdb, "fetch", fail)
+    with observability.span("test", root=True) as parent:
+        with pytest.raises(ConnectionError):
+            tmdb.request("/movie/123456/similar", {"query": "secret query"})
+    child, root = exporter.get_finished_spans()
+    assert child.parent.span_id == parent.get_span_context().span_id
+    assert child.name == "tmdb.get /movie/{id}/similar"
+    assert child.attributes["langfuse.observation.type"] == "tool"
+    assert "secret" not in child.to_json()
+    assert (
+        json.loads(child.attributes["langfuse.observation.output"])["exception"]
+        == "ConnectionError"
+    )

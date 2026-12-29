@@ -54,6 +54,16 @@ class Assessment(BaseModel):
     violates_avoid: bool
     evidence: str
 
+    def weighted_score(self, discovery: int) -> int:
+        return self.fit * (100 - discovery) + self.novelty * discovery
+
+    def rejection(self) -> str | None:
+        if self.violates_avoid:
+            return "violates_avoid"
+        if self.fit < 50:
+            return "low_fit"
+        return None
+
 
 def rank(
     ids: set[int], assessments: list[Assessment], discovery: int
@@ -78,7 +88,7 @@ def rank(
             )
 
     def score(a: Assessment) -> tuple[int, int, int]:
-        return (a.fit * (100 - discovery) + a.novelty * discovery, a.fit, -a.tmdb_id)
+        return (a.weighted_score(discovery), a.fit, -a.tmdb_id)
 
-    eligible = [a for a in assessments if not a.violates_avoid and a.fit >= 50]
+    eligible = [a for a in assessments if a.rejection() is None]
     return sorted(eligible, key=score, reverse=True)
