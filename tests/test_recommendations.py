@@ -73,12 +73,12 @@ def test_top_subset_and_limits():
     assert (
         rank(
             set(range(1, 49)),
-            [safe.model_copy(update={"tmdb_id": i}) for i in range(1, 7)],
+            [safe.model_copy(update={"tmdb_id": i}) for i in range(1, 13)],
             25,
         )[0]
         == safe
     )
-    for n in (0, 5, 11):
+    for n in (0, 5, 11, 17):
         with pytest.raises(Problem):
             rank(
                 set(range(1, 49)),

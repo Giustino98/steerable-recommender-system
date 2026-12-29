@@ -183,7 +183,8 @@ def test_seen_batch_is_atomic_and_preserves_feedback():
         conn.execute(
             "TRUNCATE pending_choice, searches, feedback, recommendation_sessions"
         )
-    db.save(run, None, [dict(tmdb_id=i, title=f"Film {i}") for i in [101, 102, 103]])
+    ids = list(range(101, 117))
+    db.save(run, None, [dict(tmdb_id=i, title=f"Film {i}") for i in ids])
     db.react(101, "liked", Aspects(appreciated=["quiet"]), run.run_id)
 
     async def exercise():
@@ -198,11 +199,10 @@ def test_seen_batch_is_atomic_and_preserves_feedback():
             assert (await seen([102, 999]))["code"] == "unknown_movie"
             assert (await seen([102, 102]))["code"] == "invalid_selection"
             assert db.excluded() == {101}
-            assert await seen([101, 102, 103]) == dict(
-                status="saved", added=2, preserved=1
-            )
-            assert (await seen([101, 102, 103]))["added"] == 0
-            assert db.excluded() == {101, 102, 103}
+            assert (await seen(ids + [117]))["code"] == "invalid_selection"
+            assert await seen(ids) == dict(status="saved", added=15, preserved=1)
+            assert (await seen(ids))["added"] == 0
+            assert db.excluded() == set(ids)
             assert db.profile()[0][0]["appreciated"] == ["quiet"]
             assert db.profile()[0][0]["reaction"] == "liked"
 

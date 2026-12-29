@@ -49,7 +49,6 @@ class Session(BaseModel):
     shown: list[int]
     attribution: str
     round: int = 1
-    reserve: list[tuple[int, int, int]] = Field(default_factory=list)
 
     def require(self, state: str) -> None:
         if self.state != state:

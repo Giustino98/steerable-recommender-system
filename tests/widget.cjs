@@ -35,64 +35,91 @@ function fixture(data, handler) {
   const button = (label) => [...doc.querySelectorAll("button")].find((el) => el.textContent === label);
   return { doc, calls, messages, button };
 }
-test("seen is staged, retried and saved in batches against each originating run", async () => {
-  let fail = true;
-  const { doc, button, messages, calls } = fixture(selection(0), (name, args) => {
-    if (name === "next_cards") return { ...selection(3), reserve_count: 0 };
-    if (fail && args.run_id === "opaque3") throw Error();
-    return { status: "saved", added: args.tmdb_ids.length, preserved: 0 };
-  });
+function deckData() {
+  return { ...selection(0), additional_movies: [3, 6, 9].flatMap((id) => selection(id).movies) };
+}
+
+test("all twelve films are local, from native scroll and keyboard to the last arrow", async () => {
+  const { calls, doc, messages, button } = fixture(deckData());
+  const position = () => doc.querySelector(".counter").textContent;
+  assert.equal(doc.querySelectorAll(".slide").length, 12);
   assert.equal(doc.querySelectorAll("b").length, 0);
-  await button("＋ Altri film").onclick();
-  button("Già visto").click();
-  doc.querySelector(".tile").click();
-  button("Già visto").click();
-  button("→").click();
-  button("Già visto").click();
-  assert.equal(messages.length, 0);
-  assert.equal(calls.length, 1);
-  assert.ok(button("Cambia direzione").disabled);
-  await button("Salva visti (3)").onclick();
-  assert.deepEqual([...calls[1].args.tmdb_ids], [1, 2]);
-  assert.equal(calls[1].args.run_id, "opaque0");
-  assert.deepEqual([...calls[2].args.tmdb_ids], [4]);
-  assert.equal(calls[2].args.run_id, "opaque3");
-  fail = false;
-  await button("Salva visti (1)").onclick();
-  assert.equal(calls.length, 4);
-  assert.equal(calls[3].args.run_id, "opaque3");
-  assert.equal(doc.querySelectorAll(".badge:not(:empty)").length, 3);
-});
-test("browse verified pages, backtrack and ask for details of an extra without a new search", async () => {
-  const { calls, doc, messages, button } = fixture(selection(0), (_, args) =>
-    args.run_id === "opaque0" ? selection(3) : { code: "unknown_run" },
-  );
-  button("→").click();
-  button("→").click();
-  const first = button("→").onclick();
-  button("→").click();
-  await first;
-  assert.equal(calls.length, 1);
-  assert.equal(messages.length, 0);
-  assert.equal(doc.querySelectorAll(".tile").length, 6);
-  assert.equal(doc.querySelector("h2").textContent, "Film 4");
-  button("←").click();
-  assert.equal(doc.querySelector("h2").textContent, "Film 3");
-  doc.querySelectorAll(".tile")[4].click();
+  assert.ok(button("↑").disabled);
+  assert.ok(button("Chiedi altri film in chat").hidden);
+  for (let i = 2; i <= 12; i++) {
+    button("↓").click();
+    assert.equal(position(), i + " / 12");
+  }
+  assert.ok(button("↓").disabled);
+  assert.ok(!button("Chiedi altri film in chat").hidden);
+  button("↑").click();
+  assert.equal(position(), "11 / 12");
+  const deck = doc.querySelector(".deck");
+  Object.defineProperty(deck, "clientHeight", { value: 320 });
+  deck.scrollTop = 5 * 320;
+  deck.dispatchEvent(new doc.defaultView.Event("scroll"));
+  assert.equal(position(), "6 / 12");
+  deck.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "ArrowUp" }));
+  assert.equal(position(), "5 / 12");
+  assert.equal(calls.length + messages.length, 0);
   await button("Approfondisci ↗").onclick();
   assert.match(messages[0], /Film 5.*senza spoiler/);
+  assert.doesNotMatch(messages[0], /opaque/);
+  assert.equal(calls.length, 0);
+});
+
+test("seen saves a snapshot and lets users browse and select more during a slow write", async () => {
+  let resolve;
+  const pending = new Promise((done) => {
+    resolve = done;
+  });
+  const { calls, doc, messages, button } = fixture(deckData(), () => pending);
+  button("Già visto").click();
+  button("Annulla visto").click();
+  button("Già visto").click();
+  button("↓").click();
+  button("Già visto").click();
+  assert.equal(calls.length + messages.length, 0);
+  const save = button("Salva visti (2)").onclick();
+  assert.ok(button("Salvataggio in corso…").disabled);
+  assert.ok(!doc.querySelector("main").inert);
+  assert.equal(calls[0].name, "mark_movies_seen");
+  assert.deepEqual([...calls[0].args.tmdb_ids], [1, 2]);
+  assert.equal(calls[0].args.run_id, "opaque0");
+  button("↓").click();
+  button("Già visto").click();
+  resolve({ status: "saved", added: 1, preserved: 1 });
+  await save;
+  assert.ok(!button("Salva visti (1)").disabled);
+  assert.deepEqual(
+    [...doc.querySelectorAll(".badge:not(:empty)")].map((el) => el.textContent),
+    ["Visto", "Visto", "Da salvare"],
+  );
   assert.equal(calls.length, 1);
-  await button("＋ Altri film").onclick();
-  assert.equal(messages.length, 1);
-  await button("Chiedi altri film in chat").onclick();
-  assert.match(messages[1], /Film 4/);
-  assert.doesNotMatch(messages.join(""), /opaque/);
+});
+
+test("an unconfirmed save can be retried with new selections", async () => {
+  let fail = true;
+  const { button, calls, doc } = fixture(deckData(), () => {
+    if (fail) throw Error();
+    return { status: "saved", added: 2, preserved: 0 };
+  });
+  button("Già visto").click();
+  const save = button("Salva visti (1)").onclick();
+  button("↓").click();
+  button("Già visto").click();
+  await save;
+  assert.match(doc.querySelector("#status").textContent, /riprova/);
+  fail = false;
+  await button("Salva visti (2)").onclick();
+  assert.deepEqual([...calls[1].args.tmdb_ids].sort(), [1, 2]);
+  assert.equal(doc.querySelectorAll(".badge:not(:empty)").length, 2);
 });
 test("temporary skip is reversible and similar search requires just one explicit chat action", async () => {
   const { button, messages, calls, doc } = fixture(selection(0));
   button("Non stasera").click();
-  assert.equal(doc.querySelector("h2").textContent, "Film 2");
-  button("←").click();
+  assert.equal(doc.querySelector(".counter").textContent, "2 / 3");
+  button("↑").click();
   button("Annulla salto").click();
   assert.equal(calls.length + messages.length, 0);
   await button("Cerca simili ↗").onclick();
@@ -107,24 +134,46 @@ test("temporary skip is reversible and similar search requires just one explicit
   assert.match(messages[1], /Ridiamo, Suspense/);
 });
 test("choosing an extra preserves its run and one positive judgment includes both types of aspects", async () => {
-  const { calls, messages, button, doc } = fixture(selection(0), (name) =>
-    name === "next_cards" ? selection(3) : { status: name === "choose_movie" ? "chosen" : "saved" },
-  );
-  await button("＋ Altri film").onclick();
-  await button("Scelgo questo").onclick();
-  assert.equal(calls[1].args.run_id, "opaque3");
+  const { calls, messages, button, doc } = fixture(deckData(), (name) => ({
+    status: name === "choose_movie" ? "chosen" : "saved",
+  }));
+  for (let i = 0; i < 5; i++) button("↓").click();
+  const chosen = button("Scelgo questo").onclick();
+  button("↓").click();
+  await chosen;
+  assert.equal(calls[0].args.run_id, "opaque0");
+  assert.equal(calls[0].args.tmdb_id, 6);
+  assert.ok(button("Lascia un giudizio").hidden);
+  button("↑").click();
+  assert.ok(!button("Lascia un giudizio").hidden);
   button("Lascia un giudizio").click();
   button("Mi è piaciuto").click();
   button("Regia").click();
   const groups = doc.querySelectorAll(".panel .actions");
   groups[1].lastElementChild.click();
   await button("Salva giudizio").onclick();
-  assert.equal(calls[2].name, "record_movie_feedback");
-  assert.equal(calls[2].args.run_id, "opaque3");
-  assert.equal(calls[2].args.reaction, "liked");
-  assert.deepEqual([...calls[2].args.aspects.appreciated], ["Regia"]);
-  assert.deepEqual([...calls[2].args.aspects.disliked], ["Finale"]);
+  assert.equal(calls[1].name, "record_movie_feedback");
+  assert.equal(calls[1].args.run_id, "opaque0");
+  assert.equal(calls[1].args.tmdb_id, 6);
+  assert.equal(calls[1].args.reaction, "liked");
+  assert.deepEqual([...calls[1].args.aspects.appreciated], ["Regia"]);
+  assert.deepEqual([...calls[1].args.aspects.disliked], ["Finale"]);
   assert.equal(messages.length, 0);
+});
+test("a single available film supports requesting more and dismissing its reminder", async () => {
+  const data = selection(0);
+  data.movies = data.movies.slice(0, 1);
+  const { button, messages } = fixture(data, (_, args) => ({
+    status: args.dismiss ? "dismissed" : "chosen",
+  }));
+  assert.ok(button("↑").disabled && button("↓").disabled);
+  await button("Scelgo questo").onclick();
+  button("Lascia un giudizio").click();
+  await button("Salta").onclick();
+  assert.ok(!button("Scelgo questo").disabled);
+  assert.ok(button("Lascia un giudizio").hidden);
+  await button("Chiedi altri film in chat").onclick();
+  assert.match(messages[0], /Film 1/);
 });
 test("temporary subscriptions do not write settings", async () => {
   const data = { status: "platforms", country: "IT", providers: [{ name: "Test TV", id: 8 }], selected: [8] };
@@ -135,7 +184,7 @@ test("temporary subscriptions do not write settings", async () => {
     assert.match(messages[0], /Test TV/);
   }
 });
-test("MCP Apps bridge retains the first three cards when host also broadcasts the next result", async () => {
+test("MCP Apps bridge renders the selection once on repeated delivery", async () => {
   const { window: host } = new JSDOM("<iframe></iframe>", { runScripts: "dangerously" });
   try {
     const w = host.document.querySelector("iframe").contentWindow;
@@ -147,21 +196,19 @@ test("MCP Apps bridge retains the first three cards when host also broadcasts th
       reply({ method: "ui/notifications/tool-result", params: { structuredContent } });
     host.postMessage = ({ method, id, params }) => {
       if (method === "ui/initialize") reply({ id, result: {} });
-      if (method === "ui/notifications/initialized") deliver(selection(0));
-      if (method === "tools/call") {
-        requests.push(params.name);
-        deliver(selection(3));
-        reply({ id, result: { structuredContent: selection(3) } });
+      if (method === "ui/notifications/initialized") {
+        deliver(deckData());
+        deliver(deckData());
       }
+      if (method === "tools/call") requests.push(params.name);
     };
     doc.open();
     doc.write(html);
     doc.close();
     await new Promise((resolve) => setImmediate(resolve));
-    await doc.querySelector(".more").onclick();
-    assert.deepEqual(requests, ["next_cards"]);
-    assert.equal(doc.querySelectorAll(".tile").length, 6);
-    assert.equal(doc.querySelector("h2").textContent, "Film 4");
+    assert.deepEqual(requests, []);
+    assert.equal(doc.querySelectorAll(".slide").length, 12);
+    assert.equal(doc.querySelector(".counter").textContent, "1 / 12");
   } finally {
     host.close();
   }

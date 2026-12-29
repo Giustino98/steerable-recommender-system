@@ -4,6 +4,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from srs.domain.filters import Name
 
+MIN_SCORES = 12
+MAX_SCORES = 16
+
+
+def assessment_count(pool_size: int) -> dict[str, int]:
+    return {"min": min(MIN_SCORES, pool_size), "max": min(MAX_SCORES, pool_size)}
+
+
 Reaction = Literal["seen", "liked", "disliked", "skip"]
 
 
@@ -68,15 +76,16 @@ class Assessment(BaseModel):
 def rank(
     ids: set[int], assessments: list[Assessment], discovery: int
 ) -> list[Assessment]:
+    bounds = assessment_count(len(ids))
     selected = {a.tmdb_id for a in assessments}
     if not (
-        min(6, len(ids)) <= len(assessments) <= 10
+        bounds["min"] <= len(assessments) <= bounds["max"]
         and len(selected) == len(assessments)
         and selected <= ids
     ):
         raise Problem(
             "invalid_candidates",
-            "Score 6–10 distinct pool IDs exactly once, or all if fewer than six.",
+            f"Score {bounds['min']}–{bounds['max']} distinct pool IDs exactly once.",
         )
     for item in assessments:
         if not (0 <= item.fit <= 100 and 0 <= item.novelty <= 100):
