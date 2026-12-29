@@ -55,7 +55,7 @@ def test_require_exact_ids(scores):
 
 def test_infra_failure_propagates():
     class Broken:
-        def recent(self):
+        def settings(self):
             raise ConnectionError
 
     with pytest.raises(ConnectionError):
@@ -69,29 +69,22 @@ def test_infra_failure_propagates():
         )
 
 
-def test_expiry():
-    now = [0]
-
-    class Empty:
-        def recent(self):
-            return []
-
-        def excluded(self):
-            return set()
-
-    service = Recommendations(
-        Empty(),
-        lambda *args, **kwargs: dict(
-            country="IT", movies=[dict(tmdb_id=1)], attribution="fixture"
-        ),
-        lambda: now[0],
+def test_top_subset_and_limits():
+    assert (
+        rank(
+            set(range(1, 49)),
+            [safe.model_copy(update={"tmdb_id": i}) for i in range(1, 7)],
+            25,
+        )[0]
+        == safe
     )
-    run = service.start(
-        "IT", [8], Intent(prefer=(), avoid=(), remembered=(), discovery=0), [], None, []
-    )
-    now[0] = 1800
-    with pytest.raises(Problem, match="expired"):
-        service.finish(run["run_id"], [safe])
+    for n in (0, 5, 11):
+        with pytest.raises(Problem):
+            rank(
+                set(range(1, 49)),
+                [safe.model_copy(update={"tmdb_id": i}) for i in range(1, n + 1)],
+                25,
+            )
 
 
 def test_conflicting_input_preserves_domain_error():

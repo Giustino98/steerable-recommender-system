@@ -6,12 +6,14 @@ from srs.application.recommend import Recommendations
 from srs.infrastructure import tmdb
 from srs.infrastructure.auth import authentication
 from srs.infrastructure.history import PostgresHistory
+from srs.observability import configure
 from srs.presentation.tools import INSTRUCTIONS, register_tools
 
 
 def build_server() -> FastMCP:
     auth = authentication()
-    service = Recommendations(PostgresHistory(), tmdb.discover)
+    configure()
+    service = Recommendations(PostgresHistory(), tmdb)
     server = FastMCP(
         "Steerable Recommender System",
         auth=auth,

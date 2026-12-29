@@ -8,3 +8,7 @@ __pycache__/
 build/
 dist/
 .DS_Store
+
+*.jsonl
+.ruff_cache/
+.mypy_cache/

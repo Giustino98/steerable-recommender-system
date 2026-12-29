@@ -23,6 +23,8 @@ services:
     environment:
       SRS_MODE: local
       TMDB_READ_TOKEN: ${TMDB_READ_TOKEN:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       DATABASE_URL: postgresql://srs:local-dev-only@db:5432/srs
     init: true
 

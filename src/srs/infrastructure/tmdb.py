@@ -1,10 +1,10 @@
-import json
 import os
 from collections.abc import Iterator
+from functools import cache
 from itertools import islice
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+
+import httpx
 
 from srs.domain.filters import MovieFilters
 from srs.domain.intent import InvalidInput, country_code
@@ -14,22 +14,29 @@ BASE = "https://api.themoviedb.org/3"
 ATTRIBUTION = "This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming availability data provided by JustWatch via TMDB."
 
 
+@cache
+def client() -> httpx.Client:
+    return httpx.Client(
+        timeout=12, limits=httpx.Limits(max_connections=8, max_keepalive_connections=8)
+    )
+
+
 def request(path: str, params: dict[str, object]) -> dict:
     token = os.environ.get("TMDB_READ_TOKEN", "").strip()
     if not token:
         raise RuntimeError(
             "TMDB_READ_TOKEN is missing. Configure it locally to enable live catalog tests."
         )
-    req = Request(
-        f"{BASE}{path}?{urlencode(params)}",
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-    )
     try:
-        with urlopen(req, timeout=12) as res:
-            return json.load(res)
-    except HTTPError as exc:
-        raise RuntimeError(f"TMDB returned HTTP {exc.code}.") from None
-    except (URLError, TimeoutError, ValueError):
+        response = client().get(
+            f"{BASE}{path}?{urlencode(params)}",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+        response.raise_for_status()
+        return response.json()
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(f"TMDB returned HTTP {exc.response.status_code}.") from None
+    except (httpx.RequestError, ValueError):
         raise RuntimeError("TMDB unavailable or returned invalid JSON.") from None
 
 
@@ -189,6 +196,14 @@ def candidates_for_query(
         yield item
 
 
+def subscriptions(availability: dict, provider_ids: list[int]) -> list[dict]:
+    return [
+        {"id": p["provider_id"], "name": p["provider_name"]}
+        for p in availability.get("flatrate", [])
+        if p["provider_id"] in provider_ids
+    ]
+
+
 def available_movie(
     item: dict,
     country: str,
@@ -200,32 +215,52 @@ def available_movie(
     availability = request(f"/movie/{movie_id}/watch/providers", {})["results"].get(
         country, {}
     )
-    included = [
-        {"id": p["provider_id"], "name": p["provider_name"]}
-        for p in availability.get("flatrate", [])
-        if p["provider_id"] in provider_ids
-    ]
+    included = subscriptions(availability, provider_ids)
     if not included:
         return None
+    extra = {}
     if max_runtime or keyword_id:
         details = request(f"/movie/{movie_id}", {"append_to_response": "keywords"})
+        extra["runtime"] = details["runtime"]
         if max_runtime and not 0 < (details["runtime"] or 0) <= max_runtime:
             return None
         if keyword_id and keyword_id not in {
             k["id"] for k in details["keywords"]["keywords"]
         }:
             return None
+    return dict(
+        candidate(item),
+        **extra,
+        included_on=included,
+        availability_link=availability.get("link"),
+    )
+
+
+def candidate(item: dict) -> dict:
     return {
-        "tmdb_id": movie_id,
+        "tmdb_id": item["id"],
         "title": item["title"],
         "release_date": item.get("release_date"),
         "overview": item.get("overview"),
         "rating": item.get("vote_average"),
         "votes": item.get("vote_count"),
         "original_language": item.get("original_language"),
-        "included_on": included,
-        "availability_link": availability.get("link"),
+        "genre_ids": item.get("genre_ids", []),
+        "poster_path": item.get("poster_path"),
     }
+
+
+def validate_constraints(
+    provider_ids: list[int], genre_ids: list[int] | None, max_runtime: int | None
+) -> None:
+    if not 1 <= len(provider_ids) <= 10 or any(i <= 0 for i in provider_ids):
+        raise InvalidInput(
+            "Supply 1–10 positive provider IDs from list_streaming_providers."
+        )
+    if genre_ids and (len(genre_ids) > 10 or any(i <= 0 for i in genre_ids)):
+        raise InvalidInput("Use at most 10 positive TMDB genre IDs.")
+    if max_runtime is not None and not 1 <= max_runtime <= 600:
+        raise InvalidInput("Runtime must be 1–600 minutes.")
 
 
 def discover(
@@ -241,16 +276,9 @@ def discover(
     filters = filters or MovieFilters()
     filters.validate_query()
     country = country_code(country)
-    if not 1 <= len(provider_ids) <= 10 or any(i <= 0 for i in provider_ids):
-        raise InvalidInput(
-            "Supply 1–10 positive provider IDs from list_streaming_providers."
-        )
+    validate_constraints(provider_ids, genre_ids, max_runtime)
     if not 1 <= limit <= 5:
-        raise InvalidInput("Limit must be 1–5 for the PoC.")
-    if genre_ids and (len(genre_ids) > 10 or any(i <= 0 for i in genre_ids)):
-        raise InvalidInput("Use at most 10 positive TMDB genre IDs.")
-    if max_runtime is not None and not 1 <= max_runtime <= 600:
-        raise InvalidInput("Runtime must be 1–600 minutes.")
+        raise InvalidInput("Use a limit between 1 and 5.")
     params = discover_params(country, provider_ids, genre_ids, max_runtime, filters)
     keyword_id = resolve("keyword", filters.keyword) if filters.keyword else None
     if keyword_id:
@@ -279,3 +307,63 @@ def discover(
         "movies": movies,
         "note": "Live API lookup, not a playback guarantee. Checked up to three pages and 20 provider lookups. Results are not exhaustive.",
     }
+
+
+def sample(
+    country: str,
+    provider_ids: list[int],
+    genre_ids: list[int],
+    max_runtime: int | None,
+    filters: MovieFilters,
+    excluded: set[int],
+) -> list[dict]:
+    params = discover_params(country, provider_ids, genre_ids, max_runtime, filters)
+    keyword_id = resolve("keyword", filters.keyword) if filters.keyword else None
+    if keyword_id:
+        params["with_keywords"] = keyword_id
+    candidates = candidates_for_query(filters, params, genre_ids, excluded)
+    return [
+        dict(
+            item,
+            similar=bool(filters.similar_to),
+            required_keyword=keyword_id if filters.similar_to else None,
+        )
+        for item in islice(candidates, 50)
+    ]
+
+
+def verify(
+    item: dict, country: str, provider_ids: list[int], max_runtime: int | None
+) -> dict | None:
+    if not item["similar"]:
+        return candidate(item)
+    return details(
+        candidate(item), country, provider_ids, max_runtime, item["required_keyword"]
+    )
+
+
+def details(
+    movie: dict,
+    country: str,
+    provider_ids: list[int],
+    max_runtime: int | None,
+    keyword: int | None = None,
+) -> dict | None:
+    if "included_on" in movie:
+        return movie
+    append = "watch/providers,keywords" if keyword else "watch/providers"
+    data = request(f"/movie/{movie['tmdb_id']}", {"append_to_response": append})
+    availability = data["watch/providers"]["results"].get(country, {})
+    included = subscriptions(availability, provider_ids)
+    if not included:
+        return None
+    if max_runtime and not 0 < (data["runtime"] or 0) <= max_runtime:
+        return None
+    if keyword and keyword not in {k["id"] for k in data["keywords"]["keywords"]}:
+        return None
+    return dict(
+        movie,
+        runtime=data["runtime"],
+        included_on=included,
+        availability_link=availability.get("link"),
+    )

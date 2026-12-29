@@ -1,0 +1,288 @@
+import asyncio
+import json
+from threading import Barrier
+
+import pytest
+from fastmcp import Client, FastMCP
+from fastmcp.client.elicitation import ElicitResult
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from srs import observability
+from srs.application.recommend import Recommendations
+from srs.domain.recommendations import Problem
+from srs.domain.retrieval import combine, prioritize
+from srs.presentation.tools import WIDGET, register_tools
+
+
+class Store:
+    preferences = None
+    active = None
+
+    def settings(self):
+        return self.preferences
+
+    def configure(self, settings):
+        self.preferences = settings
+
+    def profile(self):
+        return [dict(title="Past", appreciated=["dreamlike"])], {99: 1}
+
+    def excluded(self):
+        return {5}
+
+    def recent(self):
+        return []
+
+    def save(self, session, previous, results=None):
+        assert previous == self.active
+        self.active = session
+
+    def load(self, run_id):
+        if not self.active or self.active.run_id != run_id:
+            raise Problem("unknown_run", "Check history")
+        return self.active
+
+
+class Catalog:
+    ATTRIBUTION = "test"
+    barrier = None
+
+    def __init__(self):
+        self.calls = []
+
+    def providers(self, country):
+        return dict(
+            country=country, providers=[dict(id=8, name="A"), dict(id=9, name="B")]
+        )
+
+    def validate_constraints(self, *args):
+        pass
+
+    def sample(self, country, providers, genres, runtime, filters, excluded):
+        self.calls.append(filters)
+        if self.barrier:
+            self.barrier.wait(timeout=5)
+        if filters.keyword == "missing":
+            raise Problem("keyword_not_found", "Not found")
+        if filters.keyword == "broken":
+            raise ConnectionError("private message")
+        base = int(filters.keyword or 0) * 50
+        return [
+            dict(id=base + i, genre_ids=[i % 4], vote_average=8, vote_count=500)
+            for i in range(1, 51)
+        ]
+
+    def verify(self, item, *args):
+        if item["id"] % 50 == 1:
+            return None
+        return dict(
+            tmdb_id=item["id"],
+            title="Film",
+            genre_ids=item["genre_ids"],
+            overview="x" * 500,
+            included_on=[{"name": "A"}],
+        )
+
+    def details(self, movie, *args):
+        return dict(movie, runtime=100)
+
+
+def server(store, catalog):
+    mcp = FastMCP("test")
+    register_tools(mcp, Recommendations(store, catalog))
+    return mcp
+
+
+def test_pool_flow_and_private_traces(monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(observability, "_tracer", provider.get_tracer("test"))
+    store = Store()
+    catalog = Catalog()
+    catalog.barrier = Barrier(4)
+    mcp = server(store, catalog)
+
+    async def exercise():
+        async with Client(mcp) as client:
+
+            async def tool(name, **args):
+                return (await client.call_tool(name, args)).structured_content
+
+            tools = {t.name: t for t in await client.list_tools()}
+            assert tools["finish_recommendation"].meta["ui"]["resourceUri"] == WIDGET
+            widget = (await client.read_resource(WIDGET))[0]
+            assert "ui/initialize" in widget.text and "ui/message" in widget.text
+            assert widget.mimeType == "text/html;profile=mcp-app"
+            query = dict(prefer=[], avoid=[])
+            assert (await tool("start_recommendation", **query))[
+                "code"
+            ] == "needs_clarification"
+            assert (await tool("configure_streaming", country="it"))[
+                "status"
+            ] == "needs_confirmation"
+            assert (await tool("configure_streaming", country="IT", provider_ids=[8]))[
+                "status"
+            ] == "needs_confirmation"
+            assert store.settings() is None
+            assert (
+                await tool(
+                    "configure_streaming",
+                    country="IT",
+                    provider_ids=[8],
+                    confirmed=True,
+                )
+            )["status"] == "saved"
+            plan = {"strategies": [{"keyword": str(i)} for i in range(4)]}
+            run = await tool(
+                "start_recommendation",
+                **query,
+                plan=plan,
+                remembered=["private"],
+                filters={"director": "PTA"},
+            )
+            assert len(run["candidates"]) == 48
+            assert all(q.director == "PTA" for q in catalog.calls)
+            assert "private" not in store.active.model_dump_json()
+            assert 5 not in [m["tmdb_id"] for m in run["candidates"]]
+            assert (await tool("more_recommendations", run_id=run["run_id"]))[
+                "code"
+            ] == "unknown_run"
+            scores = [
+                dict(
+                    tmdb_id=m["tmdb_id"],
+                    fit=95,
+                    novelty=45,
+                    violates_avoid=False,
+                    evidence="private",
+                )
+                for m in run["candidates"][:8]
+            ]
+            bad = await tool(
+                "finish_recommendation",
+                run_id=run["run_id"],
+                assessments=scores + [scores[0]],
+            )
+            assert bad["code"] == "invalid_candidates"
+            result = await tool(
+                "finish_recommendation", run_id=run["run_id"], assessments=scores
+            )
+            assert len(result["movies"]) == 3
+            assert result["remaining"] == 45
+            more = await tool("more_recommendations", run_id=run["run_id"])
+            assert more["session_id"] == run["session_id"]
+            assert len(catalog.calls) == 4
+            assert not {m["tmdb_id"] for m in result["movies"]}.intersection(
+                m["tmdb_id"] for m in more["candidates"]
+            )
+            catalog.barrier = None
+            retry = await tool(
+                "start_recommendation",
+                **query,
+                previous_run_id=more["run_id"],
+                plan={"strategies": [{"keyword": "missing"}, {"keyword": "0"}]},
+                personalize=False,
+            )
+            assert retry["issues"] == [dict(index=0, code="keyword_not_found")]
+            assert not retry["taste_profile"]
+            assert retry["session_id"] == run["session_id"]
+            assert not {m["tmdb_id"] for m in result["movies"]}.intersection(
+                m["tmdb_id"] for m in retry["candidates"]
+            )
+            assert (
+                await tool(
+                    "start_recommendation",
+                    **query,
+                    plan={"strategies": [{"keyword": "missing"}]},
+                )
+            )["code"] == "unresolved_plan"
+            return run["session_id"]
+
+    key = asyncio.run(exercise())
+    spans = exporter.get_finished_spans()
+    assert (
+        len([s for s in spans if s.attributes.get("langfuse.session.id") == key]) >= 4
+    )
+    assert len([s for s in spans if s.name == "tmdb.strategy" and s.parent]) == 7
+    assert "private" not in json.dumps([s.to_json() for s in spans])
+
+
+@pytest.mark.parametrize("action", ["accept", "decline", "cancel"])
+def test_form_elicitation(action):
+    store = Store()
+
+    async def handle(message, response_type, params, context):
+        assert (
+            params.requestedSchema["properties"]["platforms"]["items"]["anyOf"][1][
+                "const"
+            ]
+            == "9"
+        )
+        return ElicitResult(
+            action=action,
+            content={"platforms": ["8", "9"]} if action == "accept" else None,
+        )
+
+    async def exercise():
+        async with Client(
+            server(store, Catalog()), elicitation_handler=handle
+        ) as client:
+            result = await client.call_tool("configure_streaming", dict(country="IT"))
+            if action == "accept":
+                assert result.structured_content["status"] == "saved"
+                assert store.settings()["provider_ids"] == [8, 9]
+            else:
+                assert result.structured_content["status"] == action
+                assert not store.settings()
+
+    asyncio.run(exercise())
+
+
+def test_duplicate_provenance_and_refill():
+    pool = combine(
+        [[{"tmdb_id": i} for i in range(20)], [{"tmdb_id": i} for i in range(6, 26)]]
+    )
+    assert len(pool) == 24
+    assert next(m for m in pool if m["tmdb_id"] == 6)["strategies"] == [0, 1]
+
+
+def test_prior_and_affinity():
+    items = [
+        dict(id=1, vote_average=10, vote_count=1),
+        dict(id=2, vote_average=8, vote_count=500, genre_ids=[2]),
+        dict(id=3, vote_average=8, vote_count=500, genre_ids=[3]),
+    ]
+    assert prioritize(items, {})[0]["id"] == 2
+    assert prioritize(items, {3: 1})[0]["id"] == 3
+
+
+def test_failed_plan_keeps_previous_session_and_hard_filters():
+    from srs.domain.filters import MovieFilters
+    from srs.domain.recommendations import Intent
+    from srs.domain.retrieval import Plan, Strategy
+
+    store = Store()
+    catalog = Catalog()
+    service = Recommendations(store, catalog)
+    intent = Intent(prefer=(), avoid=("gore",), remembered=(), discovery=20)
+    first = service.start("IT", [8], intent, [3], 100, [], MovieFilters(director="PTA"))
+    previous = dict(previous_run_id=first["run_id"])
+    with pytest.raises(ConnectionError):
+        service.start(
+            None,
+            None,
+            intent,
+            [],
+            None,
+            [],
+            plan=Plan(strategies=[Strategy(keyword="broken")]),
+            **previous,
+        )
+    with pytest.raises(Problem, match="Confirm changed"):
+        service.start(None, None, intent, [], 120, [], **previous)
+    second = service.start(None, None, intent, [], None, [], **previous)
+    assert second["request"]["filters"] == {"director": "PTA"}
+    assert second["request"]["max_runtime"] == 100
+    assert second["request"]["genre_ids"] == [3]

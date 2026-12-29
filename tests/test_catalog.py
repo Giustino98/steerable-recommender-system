@@ -195,3 +195,27 @@ def test_empty_filmography_does_not_fall_back_to_popularity(monkeypatch):
     assert not catalog.discover("IT", [8], filters=MovieFilters(director="Fixture"))[
         "movies"
     ]
+
+
+def test_confirm_offer_and_runtime(monkeypatch):
+    item = dict(id=14, title="Fixture", similar=False)
+    movie = catalog.verify(item, "IT", [8], 100)
+    assert "included_on" not in movie
+
+    def fake(path, params):
+        assert path == "/movie/14" and params["append_to_response"] == "watch/providers"
+        return {
+            "runtime": 100,
+            "watch/providers": {
+                "results": {
+                    "IT": {"flatrate": [{"provider_name": "A", "provider_id": 8}]}
+                }
+            },
+        }
+
+    monkeypatch.setattr(catalog, "request", fake)
+    assert catalog.details(movie, "IT", [8], 100)["included_on"] == [
+        dict(id=8, name="A")
+    ]
+    assert catalog.details(movie, "IT", [8], 99) is None
+    assert catalog.details(movie, "IT", [9], 100) is None

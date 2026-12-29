@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steerable Cinema</title>
+<style>
+:root{color-scheme:light dark;font:14px/1.45 system-ui,sans-serif;--line:color-mix(in srgb,currentColor 16%,transparent);--muted:color-mix(in srgb,currentColor 68%,transparent)}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:transparent}
+header,footer,.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{justify-content:space-between;font-size:12px;letter-spacing:.1em;font-weight:650;text-transform:uppercase}
+article{display:grid;grid-template-columns:clamp(78px,21%,122px) 1fr;gap:16px;border-top:1px solid var(--line);padding:16px 0}
+.cover{border-radius:8px;background:#1c3133;color:#b8ede1;display:grid;place-items:center;aspect-ratio:2/3;width:100%;overflow:hidden;align-self:start;font-size:30px}
+img{width:100%;height:100%;object-fit:cover}
+h2{font-size:19px;line-height:1.2;letter-spacing:-.03em;margin:0 0 5px}
+p{margin:7px 0 10px}
+small,.info{font-size:12px;color:var(--muted)}
+.providers{margin-top:5px;font-weight:600;font-size:13px}
+button{color:inherit;font:inherit;font-size:13px;font-weight:550;border-radius:20px;border:1px solid var(--line);background:transparent;padding:7px 12px;cursor:pointer}
+button:hover,button:focus-visible{background:var(--line)}
+.primary{background:#b8ede1;color:#102926;border-color:transparent}
+.primary:hover,.primary:focus-visible{background:#92d8c6}
+button:disabled{opacity:.5;cursor:default}
+footer{padding-top:12px;border-top:1px solid var(--line)}
+small{display:block;margin-top:12px}
+#status{font-size:13px}
+@media(max-width:440px){body{padding:10px}article{gap:12px}article .actions{grid-column:1/-1}button{padding:7px 10px}}
+</style>
+<main id="cards"></main>
+<p role="status" id="status">Attendo la selezione…</p>
+<script>
+const cards=document.getElementById("cards"), notice=document.getElementById("status");
+let nextId=0, ready=false;
+const pending=new Map();
+function rpc(method,params){
+  return new Promise((resolve,reject)=>{
+    const id=++nextId;
+    const timeout=setTimeout(()=>{pending.delete(id);reject(Error("timeout"))},7000);
+    pending.set(id,reply=>{
+      clearTimeout(timeout);
+      if(reply.error || reply.result?.isError)reject(Error("unsupported"));
+      else resolve(reply.result);
+    });
+    parent.postMessage({jsonrpc:"2.0",id,method,params},"*");
+  });
+}
+function element(parent,tag,text="",style=""){
+  const node=document.createElement(tag);
+  node.className=style;
+  node.textContent=text;
+  parent.append(node);
+  return node;
+}
+function action(container,label,prompt,primary=false){
+  const button=element(container,"button",label,primary?"primary":"");
+  button.onclick=async()=>{
+    button.disabled=true;
+    notice.textContent="Invio in corso…";
+    try{
+      if(ready)await rpc("ui/message",{role:"user",content:[{type:"text",text:prompt}]});
+      else if(window.openai?.sendFollowUpMessage)await window.openai.sendFollowUpMessage({prompt});
+      else throw Error("offline");
+      notice.textContent="Richiesta inviata alla chat.";
+    }catch{
+      notice.textContent="Puoi scriverlo in chat — "+prompt;
+    }finally{button.disabled=false}
+  };
+}
+function render(data){
+  if(!data)return;
+  cards.replaceChildren();
+  notice.textContent="";
+  if(data.status!=="complete" || !data.movies?.length){
+    notice.textContent=data.action || "Nessun film in questa selezione.";
+    return;
+  }
+  const header=element(cards,"header","Steerable Cinema");
+  element(header,"p","Per stasera");
+  data.movies.forEach((film,i)=>{
+    const row=element(cards,"article");
+    const cover=element(row,"div",String(i+1).padStart(2,"0"),"cover");
+    if(/^\/[a-zA-Z0-9._-]+$/.test(film.poster_path||"")){
+      const img=new Image();
+      img.alt="";
+      img.referrerPolicy="no-referrer";
+      img.onload=()=>cover.replaceChildren(img);
+      img.src="https://image.tmdb.org/t/p/w342"+film.poster_path;
+    }
+    const body=element(row,"div");
+    element(body,"h2",film.title);
+    element(body,"div",[film.release_date?.slice(0,4),film.runtime?film.runtime+" min":null,film.votes?"★ "+film.rating.toFixed(1)+" TMDB":null].filter(Boolean).join("  ·  "),"info");
+    element(body,"div",film.included_on.map(p=>p.name).join("  /  "),"providers");
+    element(body,"p",film.assessment.evidence);
+    const buttons=element(row,"div","","actions");
+    const ref="film TMDB "+Number(film.tmdb_id)+" della selezione "+data.run_id;
+    action(buttons,"Più così","Vorrei più proposte come il "+ref+". Mantieni i vincoli, senza registrare un like.",true);
+    action(buttons,"Già visto","Ho già visto il "+ref+". Registra il feedback seen se non ho già espresso un giudizio.");
+    action(buttons,"Non stasera","Il "+ref+" non mi va stasera. Proponi alternative dal pool, senza salvare un giudizio.");
+    if(!matchMedia("(max-width:440px)").matches)body.append(buttons);
+  });
+  const footer=element(cards,"footer");
+  action(footer,"Cambia direzione","Per la selezione "+data.run_id+" cambia strategia di ricerca mantenendo i vincoli.");
+  element(cards,"small",data.attribution);
+}
+window.addEventListener("message",e=>{
+  if(e.source!==parent || e.data?.jsonrpc!=="2.0")return;
+  const msg=e.data;
+  if(pending.has(msg.id)){pending.get(msg.id)(msg);pending.delete(msg.id)}
+  if(msg.method==="ui/notifications/tool-result")render(msg.params?.structuredContent);
+});
+window.addEventListener("openai:set_globals",e=>render(e.detail?.globals?.toolOutput));
+render(window.openai?.toolOutput);
+if(parent!==window)rpc("ui/initialize",{appInfo:{name:"Steerable Cinema",version:"0.4.0"},appCapabilities:{},protocolVersion:"2026-01-26"}).then(()=>{
+  ready=true;
+  parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},"*");
+}).catch(()=>render(window.openai?.toolOutput));
+</script>
+</html>

@@ -23,7 +23,7 @@ Use one Render web service and one Neon database. Local Docker and cloud history
 | GITHUB_OWNER_ID | Numeric ID of the sole allowed GitHub account, obtainable at https://api.github.com/users/YOUR_LOGIN in the id field |
 | JWT_SIGNING_KEY | Generate once with openssl rand -hex 32 and retain across deployments |
 
-Render provides RENDER_EXTERNAL_URL and PORT. SRS_MODE defaults to remote. Local mode is rejected on Render. Keep one process because unfinished searches are in memory. Keep Auto-Deploy set to Off after the initial setup. Follow the release workflow below.
+Render provides RENDER_EXTERNAL_URL and PORT. SRS_MODE defaults to remote. Local mode is rejected on Render. Keep one process for the private pilot. Startup adds session and settings tables and extends searches and feedback in place. The database role needs schema alteration rights. Keep Auto-Deploy set to Off after the initial setup. Follow the release workflow below.
 
 4. Deploy. Verify the actual URL matches the GitHub OAuth callback. Visit /.well-known/oauth-authorization-server on that host to check OAuth discovery. An unauthenticated POST to /mcp must return 401.
 5. Register https://YOUR-SERVICE.onrender.com/mcp as a remote MCP server in ChatGPT with OAuth and dynamic client registration. The GitHub secret belongs only on Render. ChatGPT redirects to the server, which authenticates through GitHub. Approve with the owner account. The ChatGPT callback and the GitHub callback are separate.
@@ -41,7 +41,10 @@ Use these queries in Adminer or Neon SQL Editor.
 SELECT created_at, request, results
 FROM searches ORDER BY sequence DESC LIMIT 10;
 
-SELECT tmdb_id, reaction FROM feedback ORDER BY tmdb_id;
+SELECT tmdb_id, reaction, aspects, updated_at FROM feedback ORDER BY updated_at DESC;
+SELECT settings FROM user_settings;
+SELECT state, expires_at, jsonb_array_length(payload->'pool') AS pool_size
+FROM recommendation_sessions WHERE expires_at > now();
 
 SELECT s.created_at, film->>'title' AS title, f.reaction
 FROM searches AS s
@@ -61,3 +64,9 @@ The existing service has Auto-Deploy disabled. Its private Deploy Hook is stored
 3. Actions checks the tagged commit belongs to main and repeats the checks on that exact SHA. Only a successful verification permits the deploy request. Publish one release at a time.
 4. An accepted request means Render has started or queued the build. In Render → Deploys confirm Live and match the SHA. If the build fails, check logs before retrying. To roll back, use Render's rollback to the previous successful deploy.
 5. For tool metadata, schema or authentication changes, open Steerable Cinema settings in ChatGPT and refresh tools. Backend-only changes take effect at the same endpoint. Reconnect if the OAuth session expired.
+
+## Optional telemetry and examples
+
+Set both LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY for a Langfuse Cloud EU project in Render or local .env. Omit both to disable export. Providing only one fails startup. The dedicated OpenTelemetry provider batches only application spans to https://cloud.langfuse.com/api/public/otel/v1/traces. Check Sessions after completing a recommendation and feedback. Session links are opaque. Exported fields include tool names, timings, domain outcomes, round numbers, strategy types and indices, counts, numeric scores and reaction categories. Chat text, movie titles, evidence, keyword values, provider names, account IDs, raw exceptions and OAuth credentials are excluded. The host's private memory and final message are outside these traces. Review data retention and user consent before expanding the pilot.
+
+For an on-demand, read-only JSONL snapshot run `make export-examples > examples.jsonl` locally. For a separate database run `python scripts/export_examples.py` with DATABASE_URL in a trusted process environment and psycopg installed. This exports scored recommendations linked to explicit feedback, omitting identifiers, timestamps and free text. Treat exports as private. No automatic external upload or evaluation jobs are enabled.

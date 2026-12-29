@@ -1,9 +1,18 @@
 import os
+from collections import Counter
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from srs.domain.recommendations import Reaction
+from srs.domain.recommendations import Aspects, Problem, Reaction
+from srs.domain.retrieval import Session
+
+
+def stale() -> Problem:
+    return Problem(
+        "unknown_run",
+        "Session expired, changed or completed. Read movie_history before retrying.",
+    )
 
 
 class PostgresHistory:
@@ -19,22 +28,57 @@ class PostgresHistory:
                     created_at timestamptz NOT NULL DEFAULT now(),
                     request jsonb NOT NULL,
                     results jsonb NOT NULL
-                )
-            """)
-            db.execute("""
+                );
                 CREATE TABLE IF NOT EXISTS feedback (
                     tmdb_id bigint PRIMARY KEY,
                     reaction text NOT NULL CHECK (reaction IN ('liked','disliked','seen','skip'))
-                )
+                );
+                ALTER TABLE feedback ADD COLUMN IF NOT EXISTS aspects jsonb NOT NULL DEFAULT '{}';
+                ALTER TABLE feedback ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+                ALTER TABLE feedback ADD COLUMN IF NOT EXISTS run_id text;
+                ALTER TABLE searches ADD COLUMN IF NOT EXISTS session_id text;
+                ALTER TABLE searches ADD COLUMN IF NOT EXISTS round_number int;
+                UPDATE feedback f SET run_id = (
+                    SELECT s.run_id FROM searches s
+                    WHERE s.results @> jsonb_build_array(jsonb_build_object('tmdb_id',f.tmdb_id))
+                    ORDER BY s.sequence DESC LIMIT 1
+                ) WHERE f.run_id IS NULL;
+                CREATE TABLE IF NOT EXISTS user_settings (
+                    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                    settings jsonb NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS recommendation_sessions (
+                    session_id text PRIMARY KEY,
+                    run_id text NOT NULL UNIQUE,
+                    state text NOT NULL CHECK (state IN ('assessing','presented')),
+                    payload jsonb NOT NULL,
+                    expires_at timestamptz NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS sessions_expiry ON recommendation_sessions (expires_at);
             """)
 
     def connect(self) -> psycopg.Connection:
         return psycopg.connect(self.url, connect_timeout=5)
 
+    def settings(self) -> dict | None:
+        with self.connect() as db:
+            row = db.execute("SELECT settings FROM user_settings").fetchone()
+            return row[0] if row else None
+
+    def configure(self, settings: dict) -> None:
+        with self.connect() as db:
+            db.execute(
+                """
+                INSERT INTO user_settings(settings) VALUES (%s)
+                ON CONFLICT (singleton) DO UPDATE SET settings = EXCLUDED.settings
+            """,
+                (Jsonb(settings),),
+            )
+
     def recent(self) -> list[dict]:
         with self.connect() as db:
             rows = db.execute("""
-                SELECT request, results FROM searches ORDER BY sequence DESC LIMIT 5
+                SELECT request, results, run_id, session_id FROM searches ORDER BY sequence DESC LIMIT 5
             """).fetchall()
             reactions: dict[int, str] = dict(
                 db.execute("SELECT tmdb_id, reaction FROM feedback").fetchall()
@@ -42,32 +86,137 @@ class PostgresHistory:
         return [
             dict(
                 request=request,
+                run_id=run_id,
+                session_id=session_id,
                 movies=[dict(m, reaction=reactions.get(m["tmdb_id"])) for m in movies],
             )
-            for request, movies in rows
+            for request, movies, run_id, session_id in rows
         ]
+
+    def profile(self) -> tuple[list[dict], dict[int, int]]:
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT f.tmdb_id, f.reaction, f.aspects, item
+                FROM feedback f JOIN searches s ON s.run_id = f.run_id
+                CROSS JOIN LATERAL jsonb_array_elements(s.results) item
+                WHERE (item->>'tmdb_id')::bigint = f.tmdb_id
+                ORDER BY f.updated_at DESC, f.tmdb_id LIMIT 40
+            """).fetchall()
+        affinity: Counter[int] = Counter()
+        profile = []
+        for key, reaction, aspects, movie in rows:
+            if reaction in ("liked", "disliked"):
+                for genre in movie.get("genre_ids", []):
+                    affinity[genre] += 1 if reaction == "liked" else -1
+            if reaction in ("liked", "disliked") or any(aspects.values()):
+                profile.append(
+                    dict(
+                        tmdb_id=key, title=movie["title"], reaction=reaction, **aspects
+                    )
+                )
+        return profile[:15], dict(affinity)
 
     def excluded(self) -> set[int]:
         with self.connect() as db:
             return {row[0] for row in db.execute("SELECT tmdb_id FROM feedback")}
 
-    def record(self, run_id: str, request: dict, movies: list[dict]) -> None:
-        results = [dict(tmdb_id=m["tmdb_id"], title=m["title"]) for m in movies]
+    def load(self, run_id: str) -> Session:
         with self.connect() as db:
-            db.execute(
-                "INSERT INTO searches(run_id, request, results) VALUES (%s, %s, %s)",
-                (run_id, Jsonb(request), Jsonb(results)),
-            )
-
-    def react(self, tmdb_id: int, reaction: Reaction) -> bool:
-        with self.connect() as db:
-            cursor = db.execute(
+            row = db.execute(
                 """
-                INSERT INTO feedback(tmdb_id, reaction)
-                SELECT %s::bigint, %s::text WHERE EXISTS
-                    (SELECT FROM searches WHERE results @> %s)
-                ON CONFLICT (tmdb_id) DO UPDATE SET reaction = EXCLUDED.reaction
+                SELECT payload FROM recommendation_sessions WHERE run_id = %s AND expires_at > now()
             """,
-                (tmdb_id, reaction, Jsonb([{"tmdb_id": tmdb_id}])),
+                (run_id,),
+            ).fetchone()
+        if not row:
+            raise stale()
+        return Session.model_validate(row[0])
+
+    def save(
+        self,
+        session: Session,
+        previous: Session | None,
+        results: list[dict] | None = None,
+    ) -> None:
+        payload = Jsonb(session.model_dump(mode="json"))
+        with self.connect() as db:
+            db.execute("DELETE FROM recommendation_sessions WHERE expires_at <= now()")
+            if previous is None:
+                db.execute(
+                    """
+                    INSERT INTO recommendation_sessions(session_id, run_id, state, payload, expires_at)
+                    VALUES (%s,%s,%s,%s,now() + interval '30 minutes')
+                """,
+                    (session.session_id, session.run_id, session.state, payload),
+                )
+            else:
+                changed = db.execute(
+                    """
+                    UPDATE recommendation_sessions
+                    SET run_id=%s, state=%s, payload=%s, expires_at=now() + interval '30 minutes'
+                    WHERE session_id=%s AND run_id=%s AND state=%s AND expires_at > now()
+                """,
+                    (
+                        session.run_id,
+                        session.state,
+                        payload,
+                        previous.session_id,
+                        previous.run_id,
+                        previous.state,
+                    ),
+                )
+                if changed.rowcount != 1:
+                    raise stale()
+            if results is not None:
+                db.execute(
+                    """
+                    INSERT INTO searches(run_id, session_id, round_number, request, results)
+                    VALUES (%s,%s,%s,%s,%s)
+                """,
+                    (
+                        session.run_id,
+                        session.session_id,
+                        session.round,
+                        Jsonb(session.request),
+                        Jsonb(results),
+                    ),
+                )
+
+    def react(
+        self,
+        tmdb_id: int,
+        reaction: Reaction,
+        aspects: Aspects | None,
+        run_id: str | None,
+    ) -> tuple[str | None, int]:
+        with self.connect() as db:
+            row = db.execute(
+                """
+                SELECT run_id, session_id, round_number FROM searches WHERE results @> %s
+                AND (%s::text IS NULL OR run_id = %s) ORDER BY sequence DESC LIMIT 1
+            """,
+                (Jsonb([{"tmdb_id": tmdb_id}]), run_id, run_id),
+            ).fetchone()
+            if not row:
+                raise Problem(
+                    "unknown_movie",
+                    "Use the exact ID and run of a completed recommendation.",
+                )
+            db.execute(
+                """
+                INSERT INTO feedback(tmdb_id, reaction, aspects, run_id)
+                VALUES (%s,%s,%s,%s)
+                ON CONFLICT (tmdb_id) DO UPDATE SET reaction=EXCLUDED.reaction,
+                    aspects=CASE WHEN %s AND feedback.reaction=EXCLUDED.reaction
+                        THEN feedback.aspects ELSE EXCLUDED.aspects END,
+                    updated_at=now(), run_id=EXCLUDED.run_id
+            """,
+                (
+                    tmdb_id,
+                    reaction,
+                    Jsonb(aspects.model_dump() if aspects else {}),
+                    row[0],
+                    aspects is None,
+                ),
             )
-            return cursor.rowcount == 1
+            return row[1], row[2] or 1

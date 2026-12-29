@@ -1,6 +1,6 @@
 # Steerable Recommender System
 
-M2 is a private single-user movie recommender. ChatGPT supplies conversational context and assesses candidates. Python validates the set, ranks it and stores explicit history in PostgreSQL. There is no separate model API key.
+M3 (0.4.0) is a private single-user movie recommender. ChatGPT supplies conversational context and assesses candidates. Python validates the set, ranks it and stores explicit history in PostgreSQL. There is no separate model API key.
 
 ## Run locally
 
@@ -16,16 +16,22 @@ Connect MCP Inspector over Streamable HTTP at http://127.0.0.1:8787/mcp. The con
 
 ## Try it manually
 
-1. Call srs_ping and verify catalog_configured. Call movie_history. Resolve provider IDs with list_streaming_providers for IT.
-2. Call start_recommendation with the provider IDs, country IT, prefer ["psychological tension"], avoid ["gore"], remembered ["classic direction"] and max_runtime 110.
-3. Call finish_recommendation with the run_id and an assessment for each real candidate. Use fields tmdb_id, fit, novelty, violates_avoid and evidence. Remove one ID to check recovery, then resubmit the complete list.
-4. Save an explicit seen reaction with record_movie_feedback on a returned ID. Repeat the search. Check movie_history after a restart. The film should be excluded and the remembered descriptor absent.
+1. Verify srs_ping and call movie_history. Confirm country and save subscriptions via configure_streaming, or provide country and provider_ids for one request.
+2. Call start_recommendation with prefer, avoid, optional filters and a plan. Example with saved platforms:
+
+```json
+{"prefer":["psychological tension"],"avoid":["gore"],"max_runtime":110,"plan":{"strategies":[{"keyword":"alienation"},{"keyword":"obsession"},{"similar_to":"Vertigo","similar_year":1958}]}}
+```
+
+3. Call finish_recommendation with run_id and assessments for the best 6–10 candidates (all if fewer). Use tmdb_id, fit, novelty, violates_avoid and evidence. Only final results have confirmed individual offers.
+4. Call more_recommendations with the completed run_id to rerank remaining candidates. For a new plan pass previous_run_id to start_recommendation. For explicit changes to hard constraints set replace_constraints=true and send the complete new set.
+5. Call record_movie_feedback for a recommended ID with reaction liked and optional aspects such as `{"appreciated":["liminal spaces"],"disliked":[]}`. Check movie_history in a new session.
 
 After connecting ChatGPT, try “Consigliami un thriller in Italia su Netflix, senza gore, massimo 110 minuti”, “Più insolito, stesso limite”, “Il primo l’ho già visto, dammene un altro”. In a new chat ask what was suggested and what you explicitly marked as seen.
 
 ## Retrieval
 
-After releasing v0.3.0 refresh tools in ChatGPT and check srs_ping. For a raw lookup pass this optional filters object to discover_available_movies along with country and provider_ids. The same object works in start_recommendation.
+After releasing v0.4.0 refresh tools in ChatGPT and check srs_ping. For a raw lookup pass this optional filters object to discover_available_movies along with country and provider_ids. The same object works in start_recommendation.
 
 ```json
 {"filters":{"director":"Paul Thomas Anderson","year_from":1990,"year_to":2025}}
@@ -36,9 +42,9 @@ The director must have a Director credit. Use actor for cast, min_rating (0–10
 ## Boundaries
 
 - src/srs/server.py wires dependencies and starts FastMCP. src/srs/presentation/tools.py registers tools and maps expected domain problems to status, code and action. Unexpected exceptions remain MCP errors with masked client details. Missing TMDB credentials fail only live calls.
-- src/srs/application coordinates searches. Pending runs expire after 30 minutes or restart. Run one process. A run ID is not a user identity.
-- src/srs/domain rejects duplicate or missing scores, removes excluded and weak matches, blends fit and novelty by discovery and breaks ties by fit then ID. Scores are model judgments. Retrieval scans up to three pages with at most 20 availability checks and returns up to five candidates.
-- src/srs/infrastructure verifies flatrate availability via TMDB and stores completed requests, suggested IDs and titles, and the latest explicit reaction per title. All reactions suppress that title. No transcripts, inferred hints or model evidence are stored. History shows five searches. Data stays in the volume until deleted.
+- The application runs up to four parallel TMDB queries, sampling up to 50 films per strategy. It smooths votes toward 6/10 with 200 prior votes, adjusts for genre affinity and penalizes repeated genres. Round-robin deduplication targets 12 per strategy with refill up to 15 and 48 total. Sparse searches can return fewer. Raw discover_available_movies remains capped at five.
+- Discover queries restrict country, providers and subscription type upstream. Similarity needs separate availability checks, bounded to 24 candidates per strategy. Final ranking validates IDs, applies fit and novelty weights, rejects weak and excluded matches, and checks individual offers before returning up to three films. Missing offers are skipped. The widget sends follow-up requests through the host. Text-only clients can use the same tools.
+- PostgreSQL stores confirmed settings, completed requests, ranked IDs, titles, genres, strategy indices, scores and explicit reactions. The taste profile is derived from up to 40 recent reactions. It returns up to 15 judgments with aspects. The server never persists remembered hints or model evidence. Search plans and candidate pools are temporary. Sessions survive restarts, expire after 30 minutes of inactivity and are cleaned up on the next session write. State and run IDs guard concurrent completion.
 - [Skill](plugin/skills/recommend-movies/SKILL.md) describes the conversational workflow. Server instructions provide a shorter fallback. Pushing code does not install a Skill in ChatGPT.
 
 ## Remote use

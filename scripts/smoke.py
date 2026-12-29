@@ -7,7 +7,13 @@ from fastmcp import Client
 
 URL = "http://127.0.0.1:8787/mcp"
 PROBE = "probe_recommendation_context"
-WRITES = {"start_recommendation", "finish_recommendation", "record_movie_feedback"}
+WRITES = {
+    "start_recommendation",
+    "finish_recommendation",
+    "record_movie_feedback",
+    "configure_streaming",
+    "more_recommendations",
+}
 NAMES = WRITES | {
     "movie_history",
     "srs_ping",
@@ -37,10 +43,10 @@ async def main():
 
     assert {t.name for t in tools} == NAMES
     assert {t.name for t in tools if not t.annotations.readOnlyHint} == WRITES
-    print("MCP discovery: eight tools")
+    print("MCP discovery: ten tools")
     async with Client(URL, timeout=15) as client:
         ping = await call(client, "srs_ping", {})
-        assert ping["stage"] == "M2" and ping["version"] == "0.3.0", ping
+        assert ping["stage"] == "M3" and ping["version"] == "0.4.0", ping
         for tool in tools:
             if tool.name in {"start_recommendation", "discover_available_movies"}:
                 assert "filters" in tool.inputSchema["properties"]

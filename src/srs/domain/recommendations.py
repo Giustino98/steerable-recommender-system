@@ -1,6 +1,8 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from srs.domain.filters import Name
 
 Reaction = Literal["seen", "liked", "disliked", "skip"]
 
@@ -38,6 +40,12 @@ class Intent(BaseModel):
         )
 
 
+class Aspects(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    appreciated: list[Name] = Field(default_factory=list, max_length=6)
+    disliked: list[Name] = Field(default_factory=list, max_length=6)
+
+
 class Assessment(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
     tmdb_id: int
@@ -50,10 +58,15 @@ class Assessment(BaseModel):
 def rank(
     ids: set[int], assessments: list[Assessment], discovery: int
 ) -> list[Assessment]:
-    if len(assessments) != len(ids) or {a.tmdb_id for a in assessments} != ids:
+    selected = {a.tmdb_id for a in assessments}
+    if not (
+        min(6, len(ids)) <= len(assessments) <= 10
+        and len(selected) == len(assessments)
+        and selected <= ids
+    ):
         raise Problem(
             "invalid_candidates",
-            "Score every returned ID exactly once, with no extras.",
+            "Score 6–10 distinct pool IDs exactly once, or all if fewer than six.",
         )
     for item in assessments:
         if not (0 <= item.fit <= 100 and 0 <= item.novelty <= 100):
@@ -68,4 +81,4 @@ def rank(
         return (a.fit * (100 - discovery) + a.novelty * discovery, a.fit, -a.tmdb_id)
 
     eligible = [a for a in assessments if not a.violates_avoid and a.fit >= 50]
-    return sorted(eligible, key=score, reverse=True)[:3]
+    return sorted(eligible, key=score, reverse=True)
