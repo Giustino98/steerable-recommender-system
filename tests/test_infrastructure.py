@@ -37,7 +37,7 @@ def test_http_errors_fail_without_leaking_inputs(status, body, reason):
         assert "private" not in str(error.value)
 
 
-def test_throttling_retries_once_only(monkeypatch):
+def test_throttling_retries_once_only():
     attempts = []
 
     def respond(request):
@@ -50,3 +50,68 @@ def test_throttling_retries_once_only(monkeypatch):
                 "https://example.org", {}, {}
             )
     assert len(attempts) == 2
+
+
+def test_composition_root_releases_resources_on_error(monkeypatch):
+    from contextlib import contextmanager
+
+    from srs import server
+
+    active = []
+    clients = []
+    executors = []
+    client_factory = httpx.Client
+    executor_factory = server.ThreadPoolExecutor
+
+    @contextmanager
+    def resource(name, **kwargs):
+        active.append(name)
+        try:
+            yield object()
+        finally:
+            active.remove(name)
+
+    def open_http(**kwargs):
+        clients.append(client_factory(**kwargs))
+        return clients[-1]
+
+    def workers(**kwargs):
+        executors.append(executor_factory(**kwargs))
+        return executors[-1]
+
+    monkeypatch.setattr(server, "authentication", lambda: None)
+    monkeypatch.setattr(server, "tracing", lambda: resource("tracing"))
+    monkeypatch.setattr(server, "postgres", resource)
+    monkeypatch.setenv("DATABASE_URL", "db")
+    monkeypatch.setattr(server.httpx, "Client", open_http)
+    monkeypatch.setattr(server, "ThreadPoolExecutor", workers)
+    with pytest.raises(RuntimeError, match="fixture shutdown"):
+        with server.build_server():
+            assert active == ["tracing", "db"]
+            assert not clients[0].is_closed
+            assert executors[0].submit(lambda: 42).result() == 42
+            raise RuntimeError("fixture shutdown")
+    assert active == []
+    assert clients[0].is_closed
+    with pytest.raises(RuntimeError):
+        executors[0].submit(lambda: 42)
+
+
+def test_shared_rate_limit(monkeypatch):
+    clock = [0.0]
+    starts = []
+
+    def advance(delay):
+        clock[0] += delay
+
+    def respond(request):
+        starts.append(clock[0])
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(http, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(http, "sleep", advance)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        transport = http.HttpClient(client, per_second=20)
+        for _ in range(21):
+            transport.get_json("https://example.org", {}, {})
+    assert starts == pytest.approx([i / 20 for i in range(21)])

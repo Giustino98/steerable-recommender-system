@@ -1,61 +1,61 @@
-# Deploy the single-owner pilot
+# Deploy the invitation-only beta
 
-Use one Render web service and one Neon database. Local Docker and cloud history are independent. There is no automatic data transfer.
+Run one Render web service and one dedicated Neon database. Keep local Compose on loopback with a separate database. A local instance has no authentication and must never point to a remote viewer database.
 
-> Each deployment and database belongs to one viewer. GitHub OAuth admits only the configured owner. Do not extend the allowlist on a shared installation. The schema has a single set of subscriptions, choices and film reactions, and the history queries have no user scope.
+## Upgrade from 0.6.x
 
-## Neon
+1. Before deploying, take a restorable Neon snapshot or branch. Rehearse on an isolated copy with external tracing off. Stop old writers during cutover. Check that the five existing tables are in `public` and that the deployment role owns them and may create a schema.
+2. Set up Google below. Start with **only the owner's Gmail address** in both `GOOGLE_ALLOWED_EMAILS` and `LEGACY_OWNER_GMAIL`. For a non-Gmail owner, invite their Google address and use the independently verified Google subject in `LEGACY_OWNER_GOOGLE_SUB` instead of `LEGACY_OWNER_GMAIL`. Set these before the owner's first connection. Replace the old signing key once to invalidate the previous OAuth setup. Keep the new key stable.
+3. At startup a transaction moves the five tables into `cinema`, assigns every old row to a reserved identity, and rebuilds the keys. A failed migration rolls back. Startup takes a transaction lock and skips completed migrations. New databases use the final schema directly. Existing local Compose data stays local.
+4. Reconnect in ChatGPT through Google. Call `movie_history` and verify the prior history. The first personalized request matching the configured Google subject or verified Gmail address binds the reserved identity to that Google subject once. Other sign-ins always start separate histories. Remove the legacy owner setting after verification. An unset owner leaves legacy data quarantined. If an empty profile already exists for the intended owner, stop and reconcile manually before adding testers.
+5. Add another invited Google account and verify an empty history. Save different subscriptions, rate the same film differently and check both accounts again. Confirm the second account cannot resume the first account's run.
+6. Retire the old GitHub OAuth client credentials after successful cutover. GitHub remains the repository and release host.
 
-1. Create a Free project in a nearby region (for example Frankfurt). In Connect choose the primary branch, database and a role with permission to create tables there.
-2. Copy the direct Postgres connection string including the TLS settings. Preserve sslmode=require and channel_binding=require if supplied. Store it only as DATABASE_URL in Render. No migration command is needed on a new database.
-3. After the first successful startup use Tables or SQL Editor in the same branch and database. Do not expose Adminer to the internet.
+**Rollback after successful migration** requires a compatible database. Stop writes, restore the pre-upgrade branch and point the old application and matching OAuth configuration at that branch. Rolling back only the application can create a separate empty history in `public`. Preserve the upgraded branch to reconcile any new data.
 
-## GitHub and Render
+## Google and Render
 
-1. In GitHub Settings → Developer settings → OAuth Apps create a dedicated OAuth App. Use the planned Render origin as Homepage URL and append /auth/callback for the authorization callback. If Render assigns a different hostname, update both URLs before connecting ChatGPT. Leave Device Flow off. Generate a client secret. No repository permissions are requested by the application.
-2. In Render choose New → Web Service, connect your GitHub repository, select main, Docker and the root Dockerfile. Leave root directory and Docker Command blank. Choose one paid instance near Neon. Use the default TCP health check. The protected /mcp endpoint returns 401 to anonymous requests.
-3. Under Environment enter the following secrets and settings directly. Keep the local .env private. Never pass these in a chat or a tool call.
+1. Configure an external OAuth audience in [Google Auth Platform](https://console.cloud.google.com/auth/overview). For a testing project add the testers in Google as applicable. Create a **Web application** OAuth client with the exact authorized redirect URI `https://YOUR-SERVICE.onrender.com/auth/callback`. Request only OpenID and email. The app also checks its own invitation list.
+2. Connect Render to the repository, branch `main`, using the root Dockerfile. Use one process and the default TCP health check. Turn off automatic deployment. Set the environment values in Render, never in the repository.
 
 | Key | Value |
 |---|---|
-| DATABASE_URL | Neon connection string |
+| DATABASE_URL | Dedicated Neon direct connection string, including TLS settings |
 | TMDB_READ_TOKEN | TMDB API read access token |
-| GITHUB_CLIENT_ID | OAuth App client ID |
-| GITHUB_CLIENT_SECRET | OAuth App client secret |
-| GITHUB_OWNER_ID | Numeric ID of the sole allowed GitHub account, obtainable at https://api.github.com/users/YOUR_LOGIN in the id field |
-| JWT_SIGNING_KEY | Generate once with openssl rand -hex 32 and retain across deployments |
+| GOOGLE_CLIENT_ID | Google web client ID |
+| GOOGLE_CLIENT_SECRET | Google web client secret |
+| GOOGLE_ALLOWED_EMAILS | Required comma-separated list of invited Google account emails |
+| LEGACY_OWNER_GMAIL | Optional one-time binding to the original owner's verified `@gmail.com` address, only for upgrades |
+| LEGACY_OWNER_GOOGLE_SUB | Optional alternative to LEGACY_OWNER_GMAIL. Use the exact Google subject without a prefix. Never set both. |
+| JWT_SIGNING_KEY | Random signing key. Generate with `openssl rand -hex 32` and store privately |
 
-Render provides RENDER_EXTERNAL_URL and PORT. SRS_MODE defaults to remote. Local mode is rejected on Render. Keep one process for the private pilot. Startup adds session and settings tables and extends searches and feedback in place. The database role needs schema alteration rights. Keep Auto-Deploy set to Off after the initial setup. Follow the release workflow below.
+Render supplies `RENDER_EXTERNAL_URL` and `PORT`. Remote mode is the default. Keep the signing key and Google client secret on Render. An unauthenticated POST to `/mcp` must return 401. Check discovery at `/.well-known/oauth-authorization-server`.
 
-4. Deploy. Verify the actual URL matches the GitHub OAuth callback. Visit /.well-known/oauth-authorization-server on that host to check OAuth discovery. An unauthenticated POST to /mcp must return 401.
-5. Register https://YOUR-SERVICE.onrender.com/mcp as a remote MCP server in ChatGPT with OAuth and dynamic client registration. The GitHub secret belongs only on Render. ChatGPT redirects to the server, which authenticates through GitHub. Approve with the owner account. The ChatGPT callback and the GitHub callback are separate.
-6. Install the recommend-movies Skill from plugin/skills/recommend-movies alongside the server using the plugin editor. Refresh tools. Test srs_ping, movie_history and a recommendation, then verify the saved results.
+## Connect a viewer
 
-FastMCP stores encrypted OAuth state on disk. A replacement of the ephemeral filesystem may require reconnecting ChatGPT. The Neon history survives. For durable authorization across redeployments attach a persistent disk at /home/srs/.fastmcp, writable by UID 10001, and keep the signing key stable. Never publish the local Compose service through a tunnel.
+In ChatGPT web, add a custom MCP server under Plugins using `https://YOUR-SERVICE.onrender.com/mcp` with OAuth and dynamic client registration. Sign in with an invited account. ChatGPT's redirect to the MCP proxy is separate from Google's callback. Add the [recommendation skill](../plugin/skills/recommend-movies/SKILL.md) and check `srs_ping` for 0.7.0. Availability depends on ChatGPT account and workspace permissions.
+
+FastMCP stores encrypted OAuth state on disk. A replacement of an ephemeral filesystem may require reconnecting ChatGPT. The Neon history survives. For durable authorization across redeployments attach a persistent disk at `/home/srs/.fastmcp`, writable by UID 10001, and keep the signing key stable.
 
 ## Inspect data
 
-For local use run make db-ui and open http://127.0.0.1:8081. Choose PostgreSQL, server db, user srs, password local-dev-only and database srs. Use make db-ui-stop when finished. The local user can change or delete data. Adminer runs only on demand.
+For local use run `make db-ui` and open http://127.0.0.1:8081. Choose PostgreSQL, server `db`, database and user `srs`, password `local-dev-only`. Stop with `make db-ui-stop`. Keep Adminer private.
 
-Use these queries in Adminer or Neon SQL Editor.
+In Neon SQL Editor use the `cinema` schema. The following example returns only the local viewer. For an authorized remote check, replace `local` with the exact stored subject privately.
 
 ```sql
-SELECT created_at, request, results
-FROM searches ORDER BY sequence DESC LIMIT 10;
-
-SELECT tmdb_id, reaction, aspects, updated_at FROM feedback ORDER BY updated_at DESC;
-SELECT settings FROM user_settings;
-SELECT state, expires_at, jsonb_array_length(payload->'pool') AS pool_size
-FROM recommendation_sessions WHERE expires_at > now();
-
 SELECT s.created_at, film->>'title' AS title, f.reaction
-FROM searches AS s
+FROM cinema.users u
+JOIN cinema.searches s ON s.user_id = u.id
 CROSS JOIN LATERAL jsonb_array_elements(s.results) AS film
-LEFT JOIN feedback AS f ON f.tmdb_id = (film->>'tmdb_id')::bigint
+LEFT JOIN cinema.feedback f ON f.user_id = u.id AND f.tmdb_id = (film->>'tmdb_id')::bigint
+WHERE u.subject = 'local'
 ORDER BY s.sequence DESC LIMIT 20;
 ```
 
-The last query displays the latest reaction, even if the recommendation was made earlier.
+## Privacy and offboarding
+
+Share the [beta data summary](privacy.md) with invitees and supply an operator contact before onboarding. Revoke access by removing the address from the invitation list and restarting the service. This preserves existing history. For an authorized erasure, verify the subject independently and delete only its row in `cinema.users` in a reviewed transaction. Foreign keys cascade to all five tables. Handle OAuth state, backups, telemetry and any exports separately.
 
 ## Release to production
 
@@ -64,7 +64,7 @@ Disable Auto-Deploy in Render and store the private Deploy Hook in the repositor
 1. Merge the reviewed pull request into main and check GitHub Actions. Pushes, pull requests and manual runs only verify code.
 2. Open Releases → Draft a new release. Choose a new tag targeting the desired main commit containing this workflow. Confirm the commit before publishing. Publish directly as a stable release. A tag alone, a draft or a published prerelease cannot deploy. For a previously published preview, create a fresh stable release with a new tag.
 3. Actions checks the tagged commit belongs to main and repeats the checks on that exact SHA. Only a successful verification permits the deploy request. Publish one release at a time.
-4. An accepted request means Render has started or queued the build. In Render → Deploys confirm Live and match the SHA. If the build fails, check logs before retrying. To roll back, use Render's rollback to the previous successful deploy.
+4. An accepted request means Render has started or queued the build. In Render → Deploys confirm Live and match the SHA. If the build fails, check logs before retrying. For a rollback across schema versions, follow the database rollback guidance above.
 5. For tool metadata, schema or authentication changes, open Steerable Cinema settings in ChatGPT and refresh tools. Backend-only changes take effect at the same endpoint. Reconnect if the OAuth session expired.
 
 ## Optional telemetry and examples
@@ -82,4 +82,4 @@ Open Sessions, choose a recommendation session and follow the round numbers. Eac
 
 With tracing enabled, catalog IDs, strategy indices, ranking scores, operational counts, timings, reaction categories and opaque session links go to Langfuse. Catalog IDs can be resolved to titles. Set SRS_TRACE_CATALOG_TITLES=true to include the catalog titles directly in pool and ranking details. Leave it unset to omit them. Chat text, user-supplied descriptors, keyword values, provider names, raw run IDs, evidence, account IDs, raw exceptions and OAuth credentials are excluded. Review data retention and user consent before expanding the pilot.
 
-For an on-demand, read-only JSONL snapshot run `make export-examples > examples.jsonl` locally. For a separate database run `python scripts/export_examples.py` with DATABASE_URL in a trusted process environment and psycopg installed. This exports scored recommendations linked to explicit feedback, omitting identifiers, timestamps and free text. Treat exports as private. No automatic external upload or evaluation jobs are enabled.
+For an on-demand, read-only JSONL snapshot run `make export-examples > examples.jsonl` locally. For a separate database run `python scripts/export_examples.py` with DATABASE_URL and SRS_EXPORT_USER_ID (one authorized numeric viewer ID) in a trusted process environment and psycopg installed. This exports scored recommendations linked to explicit feedback, omitting identifiers, timestamps and free text. Treat exports as private. No automatic external upload or evaluation jobs are enabled.

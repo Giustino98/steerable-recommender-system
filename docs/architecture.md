@@ -12,9 +12,15 @@
 | [Application](../src/srs/application) | Orchestrate the search, assessment, selection and feedback workflows |
 | [Domain](../src/srs/domain) | Session identity, immutable value objects, constraints, taste profile and ranking rules |
 | [Adapters](../src/srs/adapters) | Translate TMDB payloads and PostgreSQL rows into movie and session data |
-| [Infrastructure](../src/srs/infrastructure) | HTTP transport, database connections and schema, GitHub OAuth and OpenTelemetry |
+| [Infrastructure](../src/srs/infrastructure) | HTTP transport, database connections and schema, Google OAuth and OpenTelemetry |
 
-The application consumes the [catalog and history contracts](../src/srs/adapters/contracts.py). Tests can substitute either adapter. Domain code runs without a network or database connection.
+The application consumes the [catalog and history contracts](../src/srs/application/ports.py). Tests can substitute either adapter. Domain code runs without a network or database connection.
+
+## Lifetime and identity
+
+The synchronous composition root owns the PostgreSQL pool, HTTP client, six catalog workers and optional tracer. It closes them in reverse order when the server exits. The shared TMDB adapter has a process-wide budget of 20 request starts per second. A 429 can trigger one retry after a short delay. Longer or unsupported retry hints fail without an immediate retry.
+
+Each personalized call resolves the Google subject from the authenticated request. A new application service receives a history adapter bound to the internal viewer ID. The tool schema has no account selector. PostgreSQL scopes all five data tables by viewer and the application explicitly filters every query. Composite keys enforce film and run ownership. This is application-level isolation. Database administrators can access all rows.
 
 ## Run locally
 
@@ -51,7 +57,7 @@ Swipe or drag horizontally, use the progress segments or press Left and Right on
 
 On open, selection_state restores the pending choice and previously watched films. Già visto gives two seconds after the last edit to undo, then sends a batch automatically. Closing before confirmation can lose pending edits. You can browse and mark other films during a write. Unconfirmed items remain selected for retry. At the end, Chiedi altri film in chat requests a new assessment. Refresh movie_history before continuing from the latest selection.
 
-Scelgo replaces one pending choice in this single-user pilot. Offer review_choice on return. Only explicit viewing or feedback suppresses a title. Skipping the reminder clears only the matching choice. The additive pending_choice table is created on startup. Free-text prefer, remembered, directions and assessment evidence are omitted from new database records. Explicit avoid, structured filters and session search strategies still need cinematic inputs. Existing rows are untouched.
+Scelgo replaces one pending choice for the current viewer. Offer review_choice on return. Only explicit viewing or feedback suppresses a title. Skipping the reminder clears only the matching choice. The additive pending_choice table is created on startup. Free-text prefer, remembered, directions and assessment evidence are omitted from new database records. Explicit avoid, structured filters and session search strategies still need cinematic inputs. Existing rows are untouched.
 
 Run make test-widget with Docker for isolated DOM tests. Check a real ChatGPT client after refreshing tools for host permissions, card sizing, follow-up delivery and automatic continuation. Widget action telemetry uses fixed event names and hashed run references with the existing opt-in tracer.
 
@@ -93,6 +99,6 @@ The server never persists remembered hints or model evidence. Search plans and c
 
 ## Remote use
 
-See [deployment and SQL access](deployment.md) for owner-only GitHub OAuth, Render, Neon and local Adminer. Local Compose is unauthenticated and must stay on loopback. Run make db-ui to open the SQL frontend on port 8081.
+See [deployment and SQL access](deployment.md) for invitation-only Google OAuth, Render, Neon and local Adminer. Local Compose is unauthenticated and must stay on loopback. Run make db-ui to open the SQL frontend on port 8081.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming availability data provided by JustWatch via TMDB.

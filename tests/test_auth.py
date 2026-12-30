@@ -11,6 +11,7 @@ from srs.infrastructure.auth import authentication
 
 @pytest.fixture
 def remote(monkeypatch):
+    monkeypatch.delenv("LEGACY_OWNER_GOOGLE_SUB", raising=False)
     monkeypatch.setenv("SRS_MODE", "remote")
     monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://movies.example.org")
     monkeypatch.setenv("GOOGLE_ALLOWED_EMAILS", "owner@gmail.com, guest@example.org")
@@ -131,3 +132,24 @@ def test_no_automatic_access_or_untrusted_legacy_owner(remote, monkeypatch):
     monkeypatch.setenv("LEGACY_OWNER_GMAIL", "guest@example.org")
     with pytest.raises(RuntimeError, match="LEGACY_OWNER_GMAIL"):
         authentication()
+
+
+def test_explicit_owner_subject_is_independent_of_email(remote, monkeypatch):
+    from fastmcp.server.auth import AccessToken
+
+    monkeypatch.setenv("LEGACY_OWNER_GOOGLE_SUB", "123")
+    with pytest.raises(RuntimeError, match="only one"):
+        authentication()
+    monkeypatch.delenv("LEGACY_OWNER_GMAIL")
+    auth = authentication()
+    for subject in ("123", "456"):
+        claims = {
+            "aud": "test",
+            "email": "guest@example.org",
+            "sub": subject,
+            "email_verified": True,
+        }
+        identity = auth.identity(
+            AccessToken(token="test", client_id=subject, scopes=[], claims=claims)
+        )
+        assert identity.claim_legacy == (subject == "123")

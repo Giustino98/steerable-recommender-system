@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Executor
 from contextvars import copy_context
 
 from srs.application.ports import Catalog
@@ -14,7 +14,8 @@ def verification_key(item: dict) -> tuple[int, bool, int | None]:
 
 
 class Retrieval:
-    def __init__(self, catalog: Catalog):
+    def __init__(self, catalog: Catalog, executor: Executor):
+        self._executor = executor
         self.catalog = catalog
 
     def search(
@@ -76,12 +77,11 @@ class Retrieval:
                 )
                 return ordered, None
 
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            jobs = [
-                executor.submit(copy_context().run, fetch, index, q)
-                for index, q in enumerate(queries)
-            ]
-            results = [job.result() for job in jobs]
+        jobs = [
+            self._executor.submit(copy_context().run, fetch, index, q)
+            for index, q in enumerate(queries)
+        ]
+        results = [job.result() for job in jobs]
         groups = [items for items, _ in results]
         issues = [
             {"index": i, "code": code} for i, (_, code) in enumerate(results) if code
@@ -99,30 +99,28 @@ class Retrieval:
                 target_per_strategy=12,
             )
             verified: dict[tuple[int, bool, int | None], dict | None] = {}
-            with ThreadPoolExecutor(max_workers=6) as executor:
-                for offset in range(0, 24, 6):
-                    batch = {}
-                    for group in groups:
-                        if (
-                            sum(
-                                verified.get(verification_key(m)) is not None
-                                for m in group
+            for offset in range(0, 24, 6):
+                batch = {}
+                for group in groups:
+                    if (
+                        sum(
+                            verified.get(verification_key(m)) is not None for m in group
+                        )
+                        >= 15
+                    ):
+                        continue
+                    for item in group[offset : offset + 6]:
+                        key = verification_key(item)
+                        if key not in verified and key not in batch:
+                            batch[key] = self._executor.submit(
+                                copy_context().run,
+                                self.catalog.verify,
+                                item,
+                                country,
+                                providers,
+                                runtime,
                             )
-                            >= 15
-                        ):
-                            continue
-                        for item in group[offset : offset + 6]:
-                            key = verification_key(item)
-                            if key not in verified and key not in batch:
-                                batch[key] = executor.submit(
-                                    copy_context().run,
-                                    self.catalog.verify,
-                                    item,
-                                    country,
-                                    providers,
-                                    runtime,
-                                )
-                    verified.update({key: task.result() for key, task in batch.items()})
+                verified.update({key: task.result() for key, task in batch.items()})
             matches = [
                 [
                     movie

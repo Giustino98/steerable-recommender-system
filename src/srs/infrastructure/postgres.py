@@ -16,17 +16,20 @@ class Postgres:
             db.execute("SELECT pg_advisory_xact_lock(72841951)")
             db.execute("CREATE SCHEMA IF NOT EXISTS cinema")
             db.execute("SET LOCAL search_path TO cinema")
-            if db.execute("SELECT to_regclass('cinema.users')").fetchone() == (None,):
-                if db.execute("SELECT to_regclass('public.searches')").fetchone() != (
-                    None,
-                ):
-                    self._script(db, "migrate.sql")
-                    if local:
-                        db.execute(
-                            "UPDATE users SET subject='local' WHERE subject='legacy'"
-                        )
-                else:
-                    self._script(db, "schema.sql")
+            existing = db.execute(
+                "SELECT to_regclass('cinema.users'), to_regclass('public.searches')"
+            ).fetchone()
+            if existing is None:
+                raise RuntimeError("Cannot determine schema version")
+            users, legacy = existing
+            if users is not None:
+                return
+            if legacy is None:
+                self._script(db, "schema.sql")
+                return
+            self._script(db, "migrate.sql")
+            if local:
+                db.execute("UPDATE users SET subject='local' WHERE subject='legacy'")
 
     @staticmethod
     def _script(db: psycopg.Connection, name: str) -> None:

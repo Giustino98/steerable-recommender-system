@@ -1,5 +1,6 @@
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
@@ -89,14 +90,20 @@ class Catalog:
         return dict(movie, runtime=100)
 
 
-def server(store, catalog):
+@pytest.fixture
+def workers():
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        yield executor
+
+
+def server(workers, store, catalog):
     mcp = FastMCP("test")
-    service = Recommendations(store, catalog)
+    service = Recommendations(store, catalog, workers)
     register_tools(mcp, lambda: service)
     return mcp
 
 
-def test_pool_flow_and_private_traces(monkeypatch):
+def test_pool_flow_and_private_traces(workers, monkeypatch):
     monkeypatch.delenv("SRS_TRACE_CATALOG_TITLES", raising=False)
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
@@ -105,7 +112,7 @@ def test_pool_flow_and_private_traces(monkeypatch):
     store = Store()
     catalog = Catalog()
     catalog.barrier = Barrier(4)
-    mcp = server(store, catalog)
+    mcp = server(workers, store, catalog)
 
     async def exercise():
         async with Client(mcp) as client:
@@ -256,7 +263,7 @@ def test_pool_flow_and_private_traces(monkeypatch):
 
 
 @pytest.mark.parametrize("action", ["accept", "decline", "cancel"])
-def test_form_elicitation(action):
+def test_form_elicitation(workers, action):
     store = Store()
 
     async def handle(message, response_type, params, context):
@@ -273,7 +280,7 @@ def test_form_elicitation(action):
 
     async def exercise():
         async with Client(
-            server(store, Catalog()), elicitation_handler=handle
+            server(workers, store, Catalog()), elicitation_handler=handle
         ) as client:
             result = await client.call_tool("configure_streaming", dict(country="IT"))
             if action == "accept":
@@ -304,12 +311,12 @@ def test_prior_and_affinity():
     assert prioritize(items, {3: 1})[0]["id"] == 3
 
 
-def test_failed_plan_keeps_previous_session_and_hard_filters():
+def test_failed_plan_keeps_previous_session_and_hard_filters(workers):
     from srs.domain.value_objects import Intent, MovieFilters, Plan, Strategy
 
     store = Store()
     catalog = Catalog()
-    service = Recommendations(store, catalog)
+    service = Recommendations(store, catalog, workers)
     intent = Intent(prefer=(), avoid=("gore",), remembered=(), discovery=20)
     first = service.start("IT", [8], intent, [3], 100, [], MovieFilters(director="PTA"))
     previous = dict(previous_run_id=first["run_id"])
@@ -371,14 +378,14 @@ def test_outbound_span_has_route_without_params_or_exception_message(monkeypatch
     )
 
 
-def test_seen_tool_uses_direct_widget_access():
+def test_seen_tool_uses_direct_widget_access(workers):
     class SeenStore(Store):
         def mark_seen(self, run_id, ids):
             assert run_id == "run" and ids == [1, 2]
             return "session", 1, [1]
 
     async def exercise():
-        async with Client(server(SeenStore(), Catalog())) as client:
+        async with Client(server(workers, SeenStore(), Catalog())) as client:
             tools = {t.name: t for t in await client.list_tools()}
             tool = tools["mark_movies_seen"]
             assert "app" in tool.meta["ui"]["visibility"]
@@ -394,11 +401,11 @@ def test_seen_tool_uses_direct_widget_access():
     asyncio.run(exercise())
 
 
-def test_preloaded_deck_checks_history_offers_and_state():
+def test_preloaded_deck_checks_history_offers_and_state(workers):
     async def exercise():
         store = Store()
         catalog = Catalog()
-        async with Client(server(store, catalog)) as client:
+        async with Client(server(workers, store, catalog)) as client:
 
             async def tool(name, **args):
                 return (await client.call_tool(name, args)).structured_content
@@ -464,7 +471,7 @@ def test_preloaded_deck_checks_history_offers_and_state():
     asyncio.run(exercise())
 
 
-def test_mixed_feedback_is_soft_context_only_when_personalization_is_enabled():
+def test_mixed_feedback_is_soft_context_only_when_personalization_is_enabled(workers):
     class Mixed(Store):
         def profile(self):
             return [
@@ -478,7 +485,7 @@ def test_mixed_feedback_is_soft_context_only_when_personalization_is_enabled():
 
     async def exercise():
         store = Mixed()
-        async with Client(server(store, Catalog())) as client:
+        async with Client(server(workers, store, Catalog())) as client:
             result = await client.call_tool(
                 "start_recommendation",
                 dict(
@@ -535,11 +542,11 @@ def test_mixed_feedback_is_soft_context_only_when_personalization_is_enabled():
     asyncio.run(exercise())
 
 
-def test_expansion_keeps_originals_constraints_and_runs_only_once():
+def test_expansion_keeps_originals_constraints_and_runs_only_once(workers):
     async def exercise():
         store = Store()
         catalog = Catalog()
-        async with Client(server(store, catalog)) as client:
+        async with Client(server(workers, store, catalog)) as client:
 
             async def tool(name, **args):
                 return (await client.call_tool(name, args)).structured_content
@@ -575,12 +582,12 @@ def test_expansion_keeps_originals_constraints_and_runs_only_once():
     asyncio.run(exercise())
 
 
-def test_sparse_pool_preserved_when_extra_seed_is_unresolved():
+def test_sparse_pool_preserved_when_extra_seed_is_unresolved(workers):
     async def exercise():
         catalog = Catalog()
         sample = catalog.sample
         catalog.sample = lambda *args: sample(*args)[:2]
-        async with Client(server(Store(), catalog)) as client:
+        async with Client(server(workers, Store(), catalog)) as client:
             first = (
                 await client.call_tool(
                     "start_recommendation",
@@ -603,7 +610,7 @@ def test_sparse_pool_preserved_when_extra_seed_is_unresolved():
     asyncio.run(exercise())
 
 
-def test_catalog_tools_use_the_same_injected_catalog():
+def test_catalog_tools_use_the_same_injected_catalog(workers):
     class LocalCatalog(Catalog):
         def discover(self, country, provider_ids, genres, runtime, limit, *, filters):
             assert (country, provider_ids, genres, runtime, limit) == (
@@ -619,7 +626,7 @@ def test_catalog_tools_use_the_same_injected_catalog():
     async def exercise():
         store = Store()
         store.configure({"country": "IT", "provider_ids": [8]})
-        async with Client(server(store, LocalCatalog())) as client:
+        async with Client(server(workers, store, LocalCatalog())) as client:
             providers = await client.call_tool(
                 "list_streaming_providers", {"country": "IT"}
             )

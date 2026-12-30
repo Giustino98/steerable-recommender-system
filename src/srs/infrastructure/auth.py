@@ -34,6 +34,9 @@ class GoogleAuth(GoogleProvider):
                 "Provide a comma-separated list of invited Google addresses"
             )
         self.owner = os.getenv("LEGACY_OWNER_GMAIL", "").strip().lower()
+        self.owner_sub = os.getenv("LEGACY_OWNER_GOOGLE_SUB", "").strip()
+        if self.owner_sub and self.owner:
+            raise RuntimeError("Configure only one legacy owner identifier")
         if self.owner and (
             self.owner not in self.invites or not self.owner.endswith("@gmail.com")
         ):
@@ -75,7 +78,10 @@ class GoogleAuth(GoogleProvider):
             )
         ):
             return None
-        return Viewer(subject="google:" + sub, claim_legacy=email.lower() == self.owner)
+        return Viewer(
+            subject="google:" + sub,
+            claim_legacy=sub == self.owner_sub or email.lower() == self.owner,
+        )
 
     async def verify_token(self, token: str) -> AccessToken | None:
         verified = await super().verify_token(token)

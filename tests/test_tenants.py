@@ -167,6 +167,7 @@ def test_authenticated_tools_scope_each_request(isolated_url, monkeypatch):
     }.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("LEGACY_OWNER_GMAIL", raising=False)
+    monkeypatch.delenv("LEGACY_OWNER_GOOGLE_SUB", raising=False)
 
     async def verify(self, token):
         return AccessToken(

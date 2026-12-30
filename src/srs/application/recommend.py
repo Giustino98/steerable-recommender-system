@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Executor
 from contextvars import copy_context
 from secrets import token_urlsafe
 
@@ -35,10 +35,11 @@ def compact(movie: dict) -> dict:
 
 
 class Recommendations:
-    def __init__(self, history: History, catalog: Catalog):
+    def __init__(self, history: History, catalog: Catalog, executor: Executor):
+        self._executor = executor
         self._history = history
         self._catalog = catalog
-        self._retrieval = Retrieval(catalog)
+        self._retrieval = Retrieval(catalog, executor)
 
     def context(self) -> dict:
         settings = self._history.settings()
@@ -400,14 +401,11 @@ class Recommendations:
         movies: list[dict] = []
         rejected = []
         request = session.request
-        with (
-            span("tmdb.confirm_availability", "chain") as current,
-            ThreadPoolExecutor(max_workers=6) as executor,
-        ):
+        with span("tmdb.confirm_availability", "chain") as current:
             checked = [a.tmdb_id for a in selected]
             inputs(current, ranked_ids=checked, limit=MAX_SCORES)
             jobs = [
-                executor.submit(
+                self._executor.submit(
                     copy_context().run,
                     self._catalog.details,
                     candidates[a.tmdb_id],
