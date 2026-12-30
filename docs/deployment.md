@@ -33,7 +33,7 @@ Render supplies `RENDER_EXTERNAL_URL` and `PORT`. Remote mode is the default. Ke
 
 ## Connect a viewer
 
-In ChatGPT web, add a custom MCP server under Plugins using `https://YOUR-SERVICE.onrender.com/mcp` with OAuth and dynamic client registration. Sign in with an invited account. ChatGPT's redirect to the MCP proxy is separate from Google's callback. Add the [recommendation skill](../plugin/skills/recommend-movies/SKILL.md) and check `srs_ping` for 0.7.0. Availability depends on ChatGPT account and workspace permissions.
+In ChatGPT web, add a custom MCP server under Plugins using `https://YOUR-SERVICE.onrender.com/mcp` with OAuth and dynamic client registration. Sign in with an invited account. ChatGPT's redirect to the MCP proxy is separate from Google's callback. Add the [recommendation skill](../plugin/skills/recommend-movies/SKILL.md) and check `srs_ping` for 0.7.2. Availability depends on ChatGPT account and workspace permissions.
 
 FastMCP stores encrypted OAuth state on disk. A replacement of an ephemeral filesystem may require reconnecting ChatGPT. The Neon history survives. For durable authorization across redeployments attach a persistent disk at `/home/srs/.fastmcp`, writable by UID 10001, and keep the signing key stable.
 
