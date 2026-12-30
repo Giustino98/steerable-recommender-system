@@ -24,7 +24,7 @@ FILTER_HELP = (
     "original_language (ISO 639-1), exact English keyword, similar_to (movie title) and similar_year (seed year). "
     "Keep explicit filters on follow-ups unless changed. Never relax silently."
 )
-WIDGET = "ui://cinema/selection-v060.html"
+WIDGET = "ui://cinema/selection-v061.html"
 INSTRUCTIONS = (
     "Do not invent numeric thresholds or hard constraints. Use only explicit hard filters from the first search onward. For similarity prefer plan strategies with exact titles and years plus complementary keywords. "
     "When a new subscription is mentioned offer streaming_picker with the complete proposed set for confirmation. Never save without consent. "
@@ -181,7 +181,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
     def srs_ping() -> dict:
         return {
             "status": "ok",
-            "version": "0.6.0",
+            "version": "0.6.1",
             "stage": "M3",
             "catalog_configured": bool(os.getenv("TMDB_READ_TOKEN", "").strip()),
         }

@@ -66,7 +66,7 @@ test("all twelve films are local, from native scroll and keyboard without naviga
   deck.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "ArrowLeft" }));
   assert.equal(position(), "5 / 12");
   assert.equal(calls.length + messages.length, 0);
-  await button("Approfondisci senza spoiler").onclick();
+  await button("Dettagli").onclick();
   assert.match(messages[0], /Film 5.*senza spoiler/);
   assert.doesNotMatch(messages[0], /opaque/);
   assert.equal(calls.length, 0);
@@ -79,7 +79,7 @@ test("seen saves a snapshot and lets users browse and select more during a slow 
   });
   const { calls, doc, messages, button, step } = fixture(deckData(), () => pending);
   button("Già visto").click();
-  button("Annulla visto").click();
+  button("Annulla").click();
   button("Già visto").click();
   step("ArrowRight");
   button("Già visto").click();
@@ -94,8 +94,8 @@ test("seen saves a snapshot and lets users browse and select more during a slow 
   button("Già visto").click();
   resolve({ status: "saved", added: 1, preserved: 1 });
   await save;
-  assert.ok(button("Annulla visto"));
-  button("Annulla visto").click();
+  assert.ok(button("Annulla"));
+  button("Annulla").click();
   assert.deepEqual(
     [...doc.querySelectorAll(".badge:not(:empty)")].map((el) => el.textContent),
     ["Visto", "Visto"],
@@ -122,12 +122,12 @@ test("an unconfirmed save can be retried with new selections", async () => {
 });
 test("temporary skip is reversible and similar search requires just one explicit chat action", async () => {
   const { button, messages, calls, doc, step } = fixture(selection(0));
-  button("Non stasera").click();
+  button("Passa").click();
   assert.equal(doc.querySelector(".counter").textContent, "2 / 3");
   step("ArrowLeft");
-  button("Annulla salto").click();
+  button("Ripristina").click();
   assert.equal(calls.length + messages.length, 0);
-  await button("Cerca simili").onclick();
+  await button("Simili").onclick();
   assert.equal(messages.length, 1);
   assert.match(messages[0], /simili a «Film 1»/);
   assert.doesNotMatch(messages[0], /salta/);
@@ -143,7 +143,7 @@ test("choosing an extra preserves its run and one positive judgment includes bot
     status: name === "choose_movie" ? "chosen" : "saved",
   }));
   for (let i = 0; i < 5; i++) step("ArrowRight");
-  const chosen = button("Scelgo questo").onclick();
+  const chosen = button("Scelgo").onclick();
   step("ArrowRight");
   await chosen;
   assert.equal(calls[0].args.run_id, "opaque0");
@@ -172,10 +172,10 @@ test("a single available film supports requesting more and dismissing its remind
     status: args.dismiss ? "dismissed" : "chosen",
   }));
   assert.equal(button("↑"), undefined);
-  await button("Scelgo questo").onclick();
+  await button("Scelgo").onclick();
   button("Lascia un giudizio").click();
   await button("Salta").onclick();
-  assert.ok(!button("Scelgo questo").disabled);
+  assert.ok(!button("Scelgo").disabled);
   assert.ok(button("Lascia un giudizio").hidden);
   await button("Chiedi altri film in chat").onclick();
   assert.match(messages[0], /Film 1/);
@@ -226,7 +226,7 @@ test("reopening restores choice and previous views without a write", async () =>
   const { doc, button, calls } = fixture(deckData(), undefined, { chosen: 6, excluded: [2] });
   await new Promise((done) => setImmediate(done));
   assert.equal(doc.querySelector(".counter").textContent, "6 / 12");
-  assert.ok(button("✓ Scelto"));
+  assert.ok(button("Scelto"));
   doc.querySelectorAll(".progress button")[1].click();
   assert.ok(button("Visto").disabled);
   assert.equal(calls.length, 0);
@@ -234,10 +234,50 @@ test("reopening restores choice and previous views without a write", async () =>
 test("automatic save allows undo and writes exactly once", async () => {
   const { button, calls } = fixture(deckData(), () => ({ status: "saved", added: 1, preserved: 0 }));
   button("Già visto").click();
-  button("Annulla visto").click();
+  button("Annulla").click();
   assert.equal(calls.length, 0);
   button("Già visto").click();
   await new Promise((done) => setTimeout(done, 2100));
   assert.equal(calls.length, 1);
   assert.ok(button("Visto").disabled);
+});
+
+test("card halves navigate within bounds and keep all five actions available", async () => {
+  const { doc, calls, messages, button, step } = fixture(selection(0));
+  const deck = doc.querySelector(".deck");
+  deck.getBoundingClientRect = () => ({ left: 100, width: 320 });
+  const click = (clientX) => deck.dispatchEvent(new doc.defaultView.MouseEvent("click", { clientX }));
+  const position = () => doc.querySelector(".counter").textContent;
+  click(230);
+  assert.equal(position(), "1 / 3");
+  click(300);
+  assert.equal(position(), "2 / 3");
+  step("Enter");
+  click(410);
+  assert.equal(position(), "3 / 3");
+  click(230);
+  assert.equal(position(), "2 / 3");
+  assert.equal(doc.querySelectorAll(".dock button svg").length, 5);
+  assert.equal(doc.querySelector("[aria-expanded]"), null);
+  assert.equal(calls.length + messages.length, 0);
+  await button("Dettagli").onclick();
+  assert.match(messages[0], /Film 2.*senza spoiler/);
+});
+
+test("dragging and the subsequent click advance only once, even after reversing direction", () => {
+  const { doc } = fixture(selection(0));
+  const deck = doc.querySelector(".deck");
+  Object.defineProperty(deck, "clientWidth", { value: 320 });
+  deck.setPointerCapture = () => {};
+  deck.onpointerdown({ pointerType: "mouse", button: 0, clientX: 310 });
+  deck.onpointermove({ clientX: 50 });
+  deck.onlostpointercapture();
+  deck.onclick({ clientX: 50 });
+  assert.equal(doc.querySelector(".counter").textContent, "2 / 3");
+  deck.onpointerdown({ pointerType: "mouse", button: 0, clientX: 310 });
+  deck.onpointermove({ clientX: 280 });
+  deck.onpointermove({ clientX: 310 });
+  deck.onlostpointercapture();
+  deck.onclick({ clientX: 310 });
+  assert.equal(doc.querySelector(".counter").textContent, "2 / 3");
 });
