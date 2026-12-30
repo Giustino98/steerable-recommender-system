@@ -9,10 +9,10 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from srs import observability
 from srs.application.recommend import Recommendations
-from srs.domain.recommendations import Problem
-from srs.domain.retrieval import combine, prioritize
+from srs.domain.errors import Problem
+from srs.domain.ranking import combine, prioritize
+from srs.infrastructure import observability
 from srs.presentation.tools import WIDGET, register_tools
 
 
@@ -59,9 +59,6 @@ class Catalog:
         return dict(
             country=country, providers=[dict(id=8, name="A"), dict(id=9, name="B")]
         )
-
-    def validate_constraints(self, *args):
-        pass
 
     def sample(self, country, providers, genres, runtime, filters, excluded):
         self.calls.append(filters)
@@ -307,9 +304,7 @@ def test_prior_and_affinity():
 
 
 def test_failed_plan_keeps_previous_session_and_hard_filters():
-    from srs.domain.filters import MovieFilters
-    from srs.domain.recommendations import Intent
-    from srs.domain.retrieval import Plan, Strategy
+    from srs.domain.value_objects import Intent, MovieFilters, Plan, Strategy
 
     store = Store()
     catalog = Catalog()
@@ -348,7 +343,7 @@ def test_catalog_titles_are_explicit_opt_in(monkeypatch):
 
 
 def test_outbound_span_has_route_without_params_or_exception_message(monkeypatch):
-    from srs.infrastructure import tmdb
+    from srs.adapters import tmdb
 
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
@@ -601,5 +596,46 @@ def test_sparse_pool_preserved_when_extra_seed_is_unresolved():
             ).structured_content
             assert expanded["candidates"] == first["candidates"]
             assert expanded["next_tool"] == "finish_recommendation"
+
+    asyncio.run(exercise())
+
+
+def test_catalog_tools_use_the_same_injected_catalog():
+    class LocalCatalog(Catalog):
+        def discover(self, country, provider_ids, genres, runtime, limit, *, filters):
+            assert (country, provider_ids, genres, runtime, limit) == (
+                "IT",
+                [8],
+                None,
+                100,
+                2,
+            )
+            assert filters.director == "Fixture"
+            return {"movies": []}
+
+    async def exercise():
+        store = Store()
+        store.configure({"country": "IT", "provider_ids": [8]})
+        async with Client(server(store, LocalCatalog())) as client:
+            providers = await client.call_tool(
+                "list_streaming_providers", {"country": "IT"}
+            )
+            assert providers.structured_content["providers"][0]["name"] == "A"
+            for country, expected in (("IT", [8]), ("FR", [])):
+                options = await client.call_tool(
+                    "streaming_picker", {"country": country}
+                )
+                assert options.structured_content["selected"] == expected
+            result = await client.call_tool(
+                "discover_available_movies",
+                {
+                    "country": "IT",
+                    "provider_ids": [8],
+                    "max_runtime": 100,
+                    "limit": 2,
+                    "filters": {"director": "Fixture"},
+                },
+            )
+            assert result.structured_content["movies"] == []
 
     asyncio.run(exercise())

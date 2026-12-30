@@ -1,6 +1,7 @@
 import pytest
 
-from srs.domain.intent import context_probe, country_code
+from srs.domain.constraints import country_code
+from srs.presentation.probe import context_probe
 
 
 def test_probe_exact_echo():

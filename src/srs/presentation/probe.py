@@ -1,8 +1,4 @@
-import re
-
-
-class InvalidInput(ValueError):
-    pass
+from srs.domain.errors import InvalidInput
 
 
 def context_probe(
@@ -31,9 +27,3 @@ def context_probe(
         },
         "note": "Echo of model-supplied arguments only; not a direct memory read.",
     }
-
-
-def country_code(value: str) -> str:
-    if not re.fullmatch(r"[A-Za-z]{2}", value):
-        raise InvalidInput("Use a two-letter ISO country code, e.g. IT.")
-    return value.upper()

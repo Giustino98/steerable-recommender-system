@@ -1,44 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from typing import Protocol
 
-from srs.domain.filters import MovieFilters
-from srs.domain.intent import country_code
-from srs.domain.recommendations import Problem
-from srs.domain.retrieval import Plan, combine, prioritize
-from srs.observability import film, inputs, outputs, span
-
-
-class Catalog(Protocol):
-    ATTRIBUTION: str
-
-    def validate_constraints(
-        self,
-        provider_ids: list[int],
-        genre_ids: list[int] | None,
-        max_runtime: int | None,
-    ) -> None: ...
-    def sample(
-        self,
-        country: str,
-        provider_ids: list[int],
-        genre_ids: list[int],
-        max_runtime: int | None,
-        filters: MovieFilters,
-        excluded: set[int],
-    ) -> list[dict]: ...
-    def verify(
-        self, item: dict, country: str, provider_ids: list[int], max_runtime: int | None
-    ) -> dict | None: ...
-    def details(
-        self,
-        movie: dict,
-        country: str,
-        provider_ids: list[int],
-        max_runtime: int | None,
-    ) -> dict | None: ...
-    def identify(self, title: str, year: int) -> dict: ...
-    def providers(self, country: str) -> dict: ...
+from srs.adapters.contracts import Catalog
+from srs.domain.constraints import country_code, validate_constraints
+from srs.domain.errors import Problem
+from srs.domain.ranking import combine, prioritize
+from srs.domain.value_objects import MovieFilters, Plan
+from srs.infrastructure.observability import film, inputs, outputs, span
 
 
 def verification_key(item: dict) -> tuple[int, bool, int | None]:
@@ -58,7 +26,7 @@ class Retrieval:
         providers = request["provider_ids"]
         genres = request["genre_ids"]
         runtime = request["max_runtime"]
-        self.catalog.validate_constraints(providers, genres, runtime)
+        validate_constraints(providers, genres, runtime)
 
         def fetch(index: int, query: MovieFilters) -> tuple[list[dict], str | None]:
             with span("tmdb.strategy", "retriever") as current:

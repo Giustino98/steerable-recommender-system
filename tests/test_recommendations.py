@@ -1,7 +1,9 @@
 import pytest
 
 from srs.application.recommend import Recommendations
-from srs.domain.recommendations import Assessment, Intent, Problem, rank
+from srs.domain.errors import Problem
+from srs.domain.ranking import rank
+from srs.domain.value_objects import Assessment, Intent
 
 safe = Assessment(
     tmdb_id=1, fit=90, novelty=15, violates_avoid=False, evidence="classic"
@@ -91,3 +93,29 @@ def test_conflicting_input_preserves_domain_error():
     with pytest.raises(Problem) as exc:
         Intent(prefer=("noir",), avoid=("Noir",), remembered=(), discovery=25)
     assert exc.value.code == "conflict"
+
+
+def test_profile_uses_explicit_ratings_and_preserves_qualitative_feedback():
+    from srs.domain.profile import taste_profile
+    from srs.domain.value_objects import Aspects, Feedback
+
+    def feedback(key, reaction, genres, aspects):
+        return Feedback(
+            tmdb_id=key,
+            title=f"Test {key}",
+            genre_ids=genres,
+            reaction=reaction,
+            aspects=aspects,
+        )
+
+    judgments, affinity = taste_profile(
+        [
+            feedback(1, "seen", [7], Aspects()),
+            feedback(2, "liked", [1, 2], Aspects(disliked=["ending"])),
+            feedback(3, "disliked", [2, 3], Aspects(appreciated=["score"])),
+        ]
+    )
+    assert affinity == {1: 1, 2: 0, 3: -1}
+    assert [row["tmdb_id"] for row in judgments] == [2, 3]
+    assert judgments[0]["disliked"] == ["ending"]
+    assert judgments[1]["appreciated"] == ["score"]

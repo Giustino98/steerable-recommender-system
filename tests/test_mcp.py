@@ -7,14 +7,22 @@ import pytest
 if os.getenv("SRS_TEST_DB") != "yes":
     pytest.skip("Run make test with an isolated database", allow_module_level=True)
 
-from srs.infrastructure import tmdb
-from srs.infrastructure.history import PostgresHistory
+from srs.adapters import tmdb
+from srs.adapters.history import PostgresHistory
+from srs.infrastructure.postgres import Postgres
 from srs.server import build_server
 
 
-def test_mcp_tools(monkeypatch):
-    db = PostgresHistory()
-    with db.connect() as conn:
+@pytest.fixture
+def database():
+    db = Postgres(os.environ["DATABASE_URL"])
+    db.initialize()
+    return db
+
+
+def test_mcp_tools(monkeypatch, database):
+    db = PostgresHistory(database)
+    with database.connect() as conn:
         conn.execute(
             "TRUNCATE pending_choice, searches, feedback, user_settings, recommendation_sessions"
         )
@@ -62,13 +70,13 @@ def test_mcp_tools(monkeypatch):
             )
             assert (await call("movie_history"))["settings"]["provider_ids"] == [8]
             run = await call("start_recommendation", **query)
-            with db.connect() as conn:
+            with database.connect() as conn:
                 assert "ephemeral" not in str(
                     conn.execute(
                         "SELECT payload FROM recommendation_sessions"
                     ).fetchone()
                 )
-            restored = PostgresHistory().load(run["run_id"])
+            restored = PostgresHistory(database).load(run["run_id"])
             assert restored.pool[0]["tmdb_id"] == 7
             finish = dict(run_id=run["run_id"], assessments=[])
             assert (await call("finish_recommendation", **finish))[
@@ -133,13 +141,14 @@ def test_mcp_tools(monkeypatch):
     asyncio.run(exercise())
 
 
-def test_expired_run_and_concurrent_finish():
+def test_expired_run_and_concurrent_finish(database):
     from secrets import token_urlsafe
 
-    from srs.domain.recommendations import Problem
-    from srs.domain.retrieval import Plan, Session
+    from srs.domain.entities import Session
+    from srs.domain.errors import Problem
+    from srs.domain.value_objects import Plan
 
-    db = PostgresHistory()
+    db = PostgresHistory(database)
     run = Session(
         session_id=token_urlsafe(10),
         run_id=token_urlsafe(10),
@@ -155,7 +164,7 @@ def test_expired_run_and_concurrent_finish():
     db.save(completed, run, [])
     with pytest.raises(Problem):
         db.save(completed, run, [])
-    with db.connect() as conn:
+    with database.connect() as conn:
         conn.execute(
             "UPDATE recommendation_sessions SET expires_at=now() WHERE run_id=%s",
             (run.run_id,),
@@ -164,13 +173,13 @@ def test_expired_run_and_concurrent_finish():
         db.load(run.run_id)
 
 
-def test_seen_batch_is_atomic_and_preserves_feedback():
+def test_seen_batch_is_atomic_and_preserves_feedback(database):
     from secrets import token_urlsafe
 
-    from srs.domain.recommendations import Aspects
-    from srs.domain.retrieval import Plan, Session
+    from srs.domain.entities import Session
+    from srs.domain.value_objects import Aspects, Plan
 
-    db = PostgresHistory()
+    db = PostgresHistory(database)
     run = Session(
         session_id=token_urlsafe(10),
         run_id=token_urlsafe(10),
@@ -181,7 +190,7 @@ def test_seen_batch_is_atomic_and_preserves_feedback():
         shown=[],
         attribution="",
     )
-    with db.connect() as conn:
+    with database.connect() as conn:
         conn.execute(
             "TRUNCATE pending_choice, searches, feedback, recommendation_sessions"
         )
@@ -219,8 +228,8 @@ def test_seen_batch_is_atomic_and_preserves_feedback():
     assert latest["active_state"] == "assessing"
 
 
-def test_external_feedback_without_fake_search(monkeypatch):
-    db = PostgresHistory()
+def test_external_feedback_without_fake_search(monkeypatch, database):
+    db = PostgresHistory(database)
     before = db.recent()
 
     def request(path, params):
