@@ -28,7 +28,7 @@ FILTER_HELP = (
     "original_language (ISO 639-1), exact English keyword, similar_to (movie title) and similar_year (seed year). "
     "Keep explicit filters on follow-ups unless changed. Never relax silently."
 )
-WIDGET = "ui://cinema/selection-v070.html"
+WIDGET = "ui://cinema/selection-v072.html"
 INSTRUCTIONS = (
     "Do not invent numeric thresholds or hard constraints. Use only explicit hard filters from the first search onward. For similarity prefer plan strategies with exact titles and years plus complementary keywords. "
     "When a new subscription is mentioned offer streaming_picker with the complete proposed set for confirmation. Never save without consent. "
@@ -88,19 +88,6 @@ def execute(action: Callable[[], dict]) -> dict:
 def register_tools(mcp: FastMCP, service: Callable[[], Recommendations]) -> None:
     mcp.add_middleware(TraceTools())
 
-    @mcp.resource(
-        WIDGET,
-        mime_type="text/html;profile=mcp-app",
-        app={
-            "csp": {"resourceDomains": ["https://image.tmdb.org"], "connectDomains": []}
-        },
-        meta={
-            "openai/widgetCSP": {
-                "resource_domains": ["https://image.tmdb.org"],
-                "connect_domains": [],
-            }
-        },
-    )
     def selection() -> str:
         return (
             files("srs.presentation")
@@ -108,11 +95,29 @@ def register_tools(mcp: FastMCP, service: Callable[[], Recommendations]) -> None
             .read_text(encoding="utf-8")
         )
 
+    for uri in (WIDGET, "ui://cinema/selection-v070.html"):
+        mcp.resource(
+            uri,
+            mime_type="text/html;profile=mcp-app",
+            app={
+                "csp": {
+                    "resourceDomains": ["https://image.tmdb.org"],
+                    "connectDomains": [],
+                }
+            },
+            meta={
+                "openai/widgetCSP": {
+                    "resource_domains": ["https://image.tmdb.org"],
+                    "connect_domains": [],
+                }
+            },
+        )(selection)
+
     @mcp.tool(annotations=READ, description="Check connectivity without user data.")
     def srs_ping() -> dict:
         return {
             "status": "ok",
-            "version": "0.7.0",
+            "version": "0.7.2",
             "stage": "M4",
             "catalog_configured": bool(os.getenv("TMDB_READ_TOKEN", "").strip()),
         }

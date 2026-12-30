@@ -281,3 +281,42 @@ test("dragging and the subsequent click advance only once, even after reversing 
   deck.onclick({ clientX: 310 });
   assert.equal(doc.querySelector(".counter").textContent, "2 / 3");
 });
+
+test("MCP iframe reports intrinsic height after initialization, including growth and shrinkage", async () => {
+  const { window: host } = new JSDOM("<iframe></iframe>", { runScripts: "dangerously" });
+  const frame = host.document.querySelector("iframe").contentWindow;
+  const messages = [];
+  host.postMessage = (message) => messages.push(message);
+  const send = (payload) =>
+    frame.dispatchEvent(new frame.MessageEvent("message", { source: host, data: { jsonrpc: "2.0", ...payload } }));
+  let resize;
+  frame.ResizeObserver = class {
+    constructor(callback) {
+      resize = callback;
+    }
+    observe(target) {
+      assert.equal(target, frame.document.body);
+    }
+  };
+  frame.document.open();
+  frame.document.write(html);
+  frame.document.close();
+  assert.equal(messages[0].method, "ui/initialize");
+  assert.equal(resize, undefined);
+  send({ id: messages[0].id, result: { hostContext: { containerDimensions: { maxHeight: 500 } } } });
+  await new Promise(setImmediate);
+  assert.equal(messages[1].method, "ui/notifications/initialized");
+  const body = frame.document.body;
+  assert.equal(body.style.getPropertyValue("--host-height"), "500px");
+  send({ method: "ui/notifications/host-context-changed", params: { containerDimensions: { width: 736 } } });
+  assert.equal(body.style.getPropertyValue("--host-height"), "");
+  for (const height of [0, 540.58, 541, 689, 540.58]) {
+    body.getBoundingClientRect = () => ({ height });
+    resize();
+  }
+  assert.deepEqual(
+    messages.slice(2).map(({ method, params }) => [method, params.height]),
+    [541, 689, 541].map((height) => ["ui/notifications/size-changed", height]),
+  );
+  host.close();
+});

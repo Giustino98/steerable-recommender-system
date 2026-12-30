@@ -125,6 +125,10 @@ def test_pool_flow_and_private_traces(workers, monkeypatch):
             widget = (await client.read_resource(WIDGET))[0]
             assert "ui/initialize" in widget.text and "ui/message" in widget.text
             assert widget.mimeType == "text/html;profile=mcp-app"
+            previous = (await client.read_resource("ui://cinema/selection-v070.html"))[
+                0
+            ]
+            assert previous.text == widget.text
             query = dict(prefer=[], avoid=[])
             assert (await tool("start_recommendation", **query))[
                 "code"

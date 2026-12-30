@@ -145,6 +145,7 @@
     .deck {
       margin: 8px 0 12px;
       height: 372px;
+      max-height: max(256px, calc(var(--host-height, 1000px) - 232px));
       display: flex;
       overflow-x: auto;
       overflow-y: hidden;
@@ -1000,6 +1001,26 @@
       if (window.openai?.callTool || ready) restore();
       else window.addEventListener("cinema-ready", restore, { once: true });
     }
+    function applyBounds(context) {
+      if (!context || !("containerDimensions" in context)) return;
+      const bounds = context.containerDimensions;
+      const limit = bounds?.height ?? bounds?.maxHeight;
+      if (limit > 0) document.body.style.setProperty("--host-height", limit + "px");
+      else document.body.style.removeProperty("--host-height");
+    }
+    function observeHeight() {
+      let lastHeight = 0;
+      const observer = new ResizeObserver(() => {
+        const height = Math.ceil(document.body.getBoundingClientRect().height);
+        if (!height || height === lastHeight) return;
+        lastHeight = height;
+        parent.postMessage(
+          { jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height } },
+          "*",
+        );
+      });
+      observer.observe(document.body, { box: "border-box" });
+    }
     window.addEventListener("message", (e) => {
       if (e.source !== parent || e.data?.jsonrpc !== "2.0") return;
       const msg = e.data;
@@ -1007,20 +1028,23 @@
         pending.get(msg.id)(msg);
         pending.delete(msg.id);
       }
+      if (msg.method === "ui/notifications/host-context-changed") applyBounds(msg.params);
       if (msg.method === "ui/notifications/tool-result") render(msg.params?.structuredContent);
     });
     window.addEventListener("openai:set_globals", (e) => render(e.detail?.globals?.toolOutput));
     render(window.openai?.toolOutput);
     if (parent !== window)
       rpc("ui/initialize", {
-        appInfo: { name: "Steerable Cinema", version: "0.7.0" },
+        appInfo: { name: "Steerable Cinema", version: "0.7.2" },
         appCapabilities: {},
         protocolVersion: "2026-01-26",
       })
-        .then(() => {
+        .then((result) => {
+          applyBounds(result?.hostContext);
           ready = true;
-          window.dispatchEvent(new Event("cinema-ready"));
           parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
+          if (window.ResizeObserver) observeHeight();
+          window.dispatchEvent(new Event("cinema-ready"));
         })
         .catch(() => render(window.openai?.toolOutput));
   </script>
