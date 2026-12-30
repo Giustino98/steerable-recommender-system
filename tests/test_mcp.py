@@ -102,6 +102,7 @@ def test_mcp_tools(monkeypatch):
                 **choice, title="Example"
             )
             assert not db.excluded()
+            assert (await call("selection_state", run_id=run["run_id"]))["chosen"] == 7
             await call("choose_movie", **choice, dismiss=True)
             assert not db.pending_choice()
             await call("choose_movie", **choice)
@@ -121,6 +122,7 @@ def test_mcp_tools(monkeypatch):
             ] == "pool_exhausted"
             assert history["searches"][0]["request"]["filters"] == query["filters"]
             assert not history["pending_choice"]
+            assert db.selection_state(run["run_id"])["excluded"] == [7]
             assert "retro" not in str(history)
             assert "ephemeral" not in str(history)
             assert history["searches"][0]["movies"][0]["reaction"] == "liked"
@@ -215,3 +217,40 @@ def test_seen_batch_is_atomic_and_preserves_feedback():
     assert latest["run_id"] == run.run_id
     assert latest["active_run_id"] == new.run_id
     assert latest["active_state"] == "assessing"
+
+
+def test_external_feedback_without_fake_search(monkeypatch):
+    db = PostgresHistory()
+    before = db.recent()
+
+    def request(path, params):
+        if path == "/search/movie":
+            return {
+                "results": [
+                    {"id": 9998, "title": "Example", "release_date": "2002-01-01"}
+                ]
+            }
+        assert path == "/movie/9998"
+        return dict(title="Example", genres=[{"id": 42}])
+
+    monkeypatch.setattr(tmdb, "request", request)
+
+    async def exercise():
+        async with fastmcp.Client(build_server()) as client:
+
+            async def record(year, reaction):
+                return (
+                    await client.call_tool(
+                        "record_title_feedback",
+                        dict(title="Example", year=year, reaction=reaction),
+                    )
+                ).structured_content
+
+            assert (await record(2001, "liked"))["code"] == "movie_not_found"
+            assert (await record(2002, "liked"))["status"] == "saved"
+            await record(2002, "seen")
+
+    asyncio.run(exercise())
+    assert db.recent() == before
+    assert 9998 in db.excluded()
+    assert db.profile()[1][42] == 1

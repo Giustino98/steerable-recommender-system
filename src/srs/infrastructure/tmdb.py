@@ -383,3 +383,11 @@ def details(
         included_on=included,
         availability_link=availability.get("link"),
     )
+
+
+def identify(title: str, year: int) -> dict:
+    key = resolve("movie", title, year)
+    data = request(f"/movie/{key}", {"language": "it-IT"})
+    return dict(
+        tmdb_id=key, title=data["title"], genre_ids=[g["id"] for g in data["genres"]]
+    )

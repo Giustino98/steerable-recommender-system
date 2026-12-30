@@ -22,6 +22,7 @@ from srs.observability import film, inputs, outputs, span
 
 
 class History(Protocol):
+    def selection_state(self, run_id: str) -> dict: ...
     def pending_choice(self) -> dict | None: ...
     def choose(self, run_id: str, tmdb_id: int) -> None: ...
     def dismiss(self, run_id: str, tmdb_id: int) -> None: ...
@@ -46,6 +47,7 @@ class History(Protocol):
         reaction: Reaction,
         aspects: Aspects | None,
         run_id: str | None,
+        external: dict | None = None,
     ) -> tuple[str | None, int]: ...
 
 
@@ -234,8 +236,25 @@ class Recommendations:
                 "change novelty or treat a past criticism as a hard exclusion. "
                 "The current request takes precedence."
             )
+        recent = (
+            {
+                movie["tmdb_id"]
+                for search in self.history.recent()
+                for movie in search["movies"]
+            }
+            if session.request["personalize"]
+            else set()
+        )
         return dict(
             status="needs_semantic_assessment",
+            target=10,
+            recently_suggested=[m["tmdb_id"] for m in movies if m["tmdb_id"] in recent],
+            can_expand=not session.expanded,
+            guidance=(
+                "If fewer than ten strong matches, call expand_recommendation once with new complementary strategies BEFORE finishing. Keep exact hard constraints."
+                if not session.expanded
+                else "Finish now with the best available matches."
+            ),
             assessment_count=assessment_count(len(movies)),
             run_id=session.run_id,
             session_id=session.session_id,
@@ -244,9 +263,44 @@ class Recommendations:
             taste_profile=profile,
             candidates=[compact(m) for m in movies],
             attribution=session.attribution,
-            next_tool="finish_recommendation",
+            next_tool="expand_recommendation"
+            if len(movies) < 10 and not session.expanded
+            else "finish_recommendation",
             **extra,
         )
+
+    def expand(self, run_id: str, plan: Plan) -> dict:
+        previous = self.history.load(run_id)
+        previous.require("assessing")
+        if previous.expanded:
+            raise Problem("already_expanded", "Finish the current pool now.")
+        if not plan.strategies or plan == previous.plan:
+            raise Problem("invalid_plan", "Supply complementary strategies.")
+        observability.session(previous.session_id, previous.round)
+        profile, affinity = (
+            self.history.profile() if previous.request["personalize"] else ([], {})
+        )
+        blocked = self.history.excluded().union(previous.shown, previous.assessed)
+        pool = previous.remaining(blocked)
+        blocked.update(m["tmdb_id"] for m in pool)
+        with span("retrieval.expand", "chain") as current:
+            try:
+                result = self.retrieval.search(
+                    plan, previous.request, blocked, affinity
+                )
+            except Problem as exc:
+                if exc.code != "unresolved_plan":
+                    raise
+                result = dict(movies=[], issues=[dict(code=exc.code)])
+            extra = result["movies"][: min(24, 72 - len(pool))]
+            outputs(current, retained=len(pool), added=len(extra))
+        session = previous.model_copy(
+            update=dict(
+                run_id=token_urlsafe(24), expanded=True, pool=pool + extra, plan=plan
+            )
+        )
+        self.history.save(session, previous)
+        return self.assess(session, session.pool, profile, issues=result["issues"])
 
     def more(self, run_id: str) -> dict:
         previous = self.history.load(run_id)
@@ -263,6 +317,7 @@ class Recommendations:
                 state="assessing",
                 round=previous.round + 1,
                 pool=remaining,
+                expanded=False,
             )
         )
         observability.session(session.session_id, session.round)
@@ -324,10 +379,16 @@ class Recommendations:
                     if a not in selected
                 ],
             )
-        return dict(self.present(session, selected, excluded), directions=options)
+        return dict(
+            self.present(session, selected, excluded, assessments), directions=options
+        )
 
     def present(
-        self, session: Session, selected: list[Assessment], excluded: set[int]
+        self,
+        session: Session,
+        selected: list[Assessment],
+        excluded: set[int],
+        assessments: list[Assessment],
     ) -> dict:
         candidates = {m["tmdb_id"]: m for m in session.pool}
         movies: list[dict] = []
@@ -380,7 +441,11 @@ class Recommendations:
             for movie in movies
         ]
         updated = session.model_copy(
-            update=dict(state="presented", shown=session.shown + checked)
+            update=dict(
+                state="presented",
+                shown=session.shown + checked,
+                assessed=session.assessed + [a.tmdb_id for a in assessments],
+            )
         )
         self.history.save(updated, session, results)
         if not movies:
@@ -395,6 +460,7 @@ class Recommendations:
             movies=movies[:3],
             additional_movies=movies[3:],
             deck_size=len(movies),
+            below_target=len(movies) < 10,
             remaining=len(updated.remaining(excluded)),
             attribution=session.attribution,
         )
@@ -416,6 +482,14 @@ class Recommendations:
         return dict(
             status="saved", added=len(inserted), preserved=len(ids) - len(inserted)
         )
+
+    def feedback_by_title(
+        self, title: str, year: int, reaction: Reaction, aspects: Aspects | None
+    ) -> dict:
+        movie = self.catalog.identify(title, year)
+        self.history.react(movie["tmdb_id"], reaction, aspects, None, external=movie)
+        observability.feedback(reaction)
+        return dict(status="saved", title=movie["title"], reaction=reaction)
 
     def feedback(
         self,

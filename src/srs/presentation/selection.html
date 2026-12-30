@@ -145,8 +145,12 @@
     .deck {
       margin: 8px 0 12px;
       height: 372px;
-      overflow-y: auto;
-      scroll-snap-type: y mandatory;
+      display: flex;
+      overflow-x: auto;
+      overflow-y: hidden;
+      cursor: grab;
+      user-select: none;
+      scroll-snap-type: x mandatory;
       scrollbar-width: none;
       border-radius: 16px;
       background: #14151b;
@@ -159,6 +163,7 @@
     .slide {
       position: relative;
       isolation: isolate;
+      flex: 0 0 100%;
       scroll-snap-align: start;
       scroll-snap-stop: always;
       height: 100%;
@@ -234,29 +239,97 @@
       letter-spacing: 0;
       font-variant-numeric: tabular-nums;
     }
-    header button {
-      font-size: 18px;
-      padding: 4px 12px;
+
+    .deck.dragging {
+      cursor: grabbing;
+      scroll-snap-type: none;
+    }
+    .deck:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: 3px;
+    }
+    .progress {
+      display: flex;
+      gap: 3px;
+      margin: -9px 0 5px;
+    }
+    .progress button {
+      border: none;
+      flex: 1;
+      padding: 10px 0;
+      border-radius: 4px;
+    }
+    .progress button:after {
+      content: "";
+      display: block;
+      height: 3px;
+      background: var(--line);
+      border-radius: 8px;
+    }
+    .progress button[aria-current="true"]:after {
+      background: currentColor;
     }
     .local {
       display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
     }
     .local button {
-      flex: 1 0 auto;
-      min-height: 40px;
+      min-height: 44px;
+      border-radius: 14px;
     }
-    .chat {
-      margin: 10px 0;
-      gap: 6px;
+    .local .primary {
+      flex: 1;
     }
-    .chat button {
+    .local .secondary {
+      background: color-mix(in srgb, currentColor 7%, transparent);
+      border: none;
+    }
+    .menu {
+      margin-top: 8px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 4px 12px;
+    }
+    .menu button {
+      display: block;
+      text-align: left;
+      width: 100%;
       border: 0;
+      border-radius: 0;
+      padding: 12px 4px;
+    }
+    .menu button + button {
+      border-top: 1px solid var(--line);
+    }
+    .menu button:hover {
+      box-shadow: none;
       background: var(--line);
+    }
+    .menu span {
+      display: block;
+      padding: 8px 4px 0;
+    }
+    footer {
+      border: none;
+      justify-content: space-between;
+      padding-top: 6px;
+      gap: 0;
+    }
+    footer button {
+      border: 0;
+      padding: 9px 4px;
+      color: var(--muted);
+    }
+    small {
+      font-size: 10px;
+      margin-top: 6px;
     }
     #status {
       margin-top: 8px;
+    }
+    .badge:not(:empty) {
+      z-index: 1;
     }
     @media (min-width: 520px) {
       .deck {
@@ -280,7 +353,6 @@
     }
     @media (max-width: 385px) {
       .local button,
-      .chat button,
       footer button {
         font-size: 12px;
         padding: 8px;
@@ -514,7 +586,8 @@
     let activeRun;
 
     function render(data) {
-      if (!data || ["saved", "chosen", "dismissed", "received"].includes(data.status)) return;
+      if (!data || ["saved", "chosen", "dismissed", "received", "selection_state"].includes(data.status))
+        return;
       if (["platforms", "review", "directions"].includes(data.status)) {
         if (cards.childElementCount) return;
         notice.textContent = "";
@@ -538,6 +611,7 @@
       if (/^\/[a-zA-Z0-9._-]+$/.test(movie.poster_path || "")) {
         const img = new Image();
         img.alt = "";
+        img.draggable = false;
         img.referrerPolicy = "no-referrer";
         img.decoding = "async";
         img.fetchPriority = i === 0 ? "high" : i < 3 ? "auto" : "low";
@@ -583,43 +657,61 @@
         choosing = null,
         saving = new Set();
       const header = element(cards, "header");
-      element(header, "span", movies.length > 1 ? "Scorri verso l’alto" : "Per stasera");
-      const nav = element(header, "div", "", "actions");
-      const prev = element(nav, "button", "↑");
-      prev.setAttribute("aria-label", "Film precedente");
-      const position = element(nav, "span", "", "counter");
+      const label = element(header, "span", "Per stasera");
+      const position = element(header, "span", "", "counter");
       position.setAttribute("aria-live", "polite");
-      const next = element(nav, "button", "↓");
-      next.setAttribute("aria-label", "Film successivo");
       const deck = element(cards, "section", "", "deck");
       deck.tabIndex = 0;
+      deck.setAttribute(
+        "aria-description",
+        "Scorri lateralmente o usa i tasti destra e sinistra. Tocca la scheda per altre azioni.",
+      );
       deck.setAttribute("aria-label", "Film per stasera");
       const badges = movies.map((m, i) => filmSlide(deck, m, i, movies.length));
+      const progress = element(cards, "div", "", "progress");
+      const dots = movies.map((m, i) => {
+        const dot = element(progress, "button");
+        dot.setAttribute("aria-label", "Vai a " + m.title);
+        dot.onclick = () => go(i);
+        return dot;
+      });
+      progress.hidden = movies.length === 1;
+      if (progress.hidden) progress.remove();
       const local = element(cards, "div", "", "local");
       const choose = element(local, "button", "Scelgo questo", "primary");
-      const watched = element(local, "button", "Già visto");
-      const skip = element(local, "button", "Non stasera");
-      const save = element(cards, "button", "", "primary");
+      const watched = element(local, "button", "Già visto", "secondary");
+      const toggle = element(local, "button", "•••", "secondary");
+      toggle.setAttribute("aria-label", "Altre azioni");
+      const menu = element(cards, "div", "", "menu");
+      function showMenu(open) {
+        menu.hidden = !open;
+        toggle.setAttribute("aria-expanded", String(open));
+      }
+      showMenu(false);
+      toggle.onclick = () => showMenu(menu.hidden);
+      const skip = element(menu, "button", "Non stasera");
+      element(menu, "span", "Continua in chat", "info");
+      const detail = element(menu, "button", "Approfondisci senza spoiler");
+      const similar = element(menu, "button", "Cerca simili");
+      const save = element(cards, "button", "Riprova salvataggio", "primary");
       const feedback = element(cards, "button", "Lascia un giudizio");
-      const chat = element(cards, "div", "", "actions chat");
-      element(chat, "span", "In chat", "info");
-      const detail = element(chat, "button", "Approfondisci ↗");
-      const similar = element(chat, "button", "Cerca simili ↗");
+      let retry = false,
+        timer,
+        edited = false;
       const footer = element(cards, "footer");
       const change = element(footer, "button", "Cambia direzione");
       const fresh = element(footer, "button", "Chiedi altri film in chat");
       const panel = element(cards, "section", "", "panel");
+      cards.insertBefore(notice, footer);
       element(cards, "small", data.attribution);
 
       function update() {
         const id = movies[index].tmdb_id;
-        position.textContent = index + 1 + " / " + movies.length;
-        prev.disabled = index === 0;
-        next.disabled = index === movies.length - 1;
-        fresh.hidden = !next.disabled;
-        save.hidden = !staged.size && !saving.size;
-        save.disabled = !!saving.size;
-        save.textContent = saving.size ? "Salvataggio in corso…" : "Salva visti (" + staged.size + ")";
+        label.textContent = index < 3 ? "Per stasera" : "Da esplorare";
+        position.textContent = movies.length > 1 ? index + 1 + " / " + movies.length : "";
+        dots.forEach((dot, i) => dot.setAttribute("aria-current", String(i === index)));
+        fresh.hidden = index !== movies.length - 1;
+        save.hidden = !retry || !staged.size;
         choose.textContent = choosing === id ? "Salvo…" : choice === id ? "✓ Scelto" : "Scelgo questo";
         choose.disabled =
           choosing !== null || choice === id || staged.has(id) || saving.has(id) || seen.has(id);
@@ -640,7 +732,7 @@
             : saving.has(key)
               ? "Salvo…"
               : staged.has(key)
-                ? "Da salvare"
+                ? "Visto · annullabile"
                 : choice === key
                   ? "Scelto"
                   : skipped.has(key)
@@ -650,6 +742,7 @@
       }
       function focusMovie(i) {
         if (index === i) return;
+        showMenu(false);
         index = i;
         update();
       }
@@ -657,33 +750,69 @@
         if (i < 0 || i >= movies.length) return;
         focusMovie(i);
         deck.scrollTo?.({
-          top: i * deck.clientHeight,
+          left: i * deck.clientWidth,
           behavior: "instant",
         });
       }
       deck.onscroll = () => {
-        if (deck.clientHeight)
+        if (deck.clientWidth)
           focusMovie(
-            Math.max(0, Math.min(movies.length - 1, Math.round(deck.scrollTop / deck.clientHeight))),
+            Math.max(0, Math.min(movies.length - 1, Math.round(deck.scrollLeft / deck.clientWidth))),
           );
       };
-      prev.onclick = () => go(index - 1);
-      next.onclick = () => go(index + 1);
+      let drag = null,
+        moved = false;
+      deck.onclick = () => {
+        if (!moved) showMenu(menu.hidden);
+      };
+
+      deck.onpointerdown = (e) => {
+        moved = false;
+        if (e.pointerType !== "mouse" || e.button !== 0) return;
+        drag = { x: e.clientX, offset: deck.scrollLeft, index };
+        deck.setPointerCapture(e.pointerId);
+        deck.classList.add("dragging");
+      };
+      deck.onpointermove = (e) => {
+        if (drag) deck.scrollLeft = drag.offset + drag.x - e.clientX;
+      };
+      deck.onlostpointercapture = () => {
+        if (!drag) return;
+        const delta = deck.scrollLeft - drag.offset;
+        moved = Math.abs(delta) > 4;
+        const destination = drag.index + (Math.abs(delta) > deck.clientWidth * 0.16 ? Math.sign(delta) : 0);
+        drag = null;
+        deck.classList.remove("dragging");
+        go(Math.max(0, Math.min(movies.length - 1, destination)));
+      };
       deck.onkeydown = (e) => {
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (e.key === "Enter") showMenu(menu.hidden);
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
           e.preventDefault();
-          go(index + (e.key === "ArrowDown" ? 1 : -1));
+          go(index + (e.key === "ArrowRight" ? 1 : -1));
         }
       };
+      function schedule() {
+        clearTimeout(timer);
+        if (staged.size && !retry && !saving.size) timer = setTimeout(() => save.onclick(), 2000);
+      }
       watched.onclick = () => {
         const id = movies[index].tmdb_id;
         if (staged.has(id)) staged.delete(id);
         else staged.add(id);
-        notice.textContent = staged.size ? "Continua a scorrere e conferma con Salva visti." : "";
+        if (!staged.size) retry = false;
+        schedule();
+        notice.textContent = staged.size
+          ? retry
+            ? "Salvataggio da riprovare."
+            : "Salvataggio automatico tra 2 secondi."
+          : "Modifica annullata.";
         update();
       };
       save.onclick = async () => {
         if (saving.size || !staged.size) return;
+        edited = true;
+        retry = false;
         saving = new Set(staged);
         staged.clear();
         update();
@@ -696,19 +825,22 @@
             if (choice === id) choice = null;
           }
           notice.textContent = staged.size
-            ? "Salvato. Conferma anche le nuove selezioni."
+            ? "Salvato. Altri visti in attesa."
             : "Visti salvati nella cronologia.";
         } catch {
+          retry = true;
           saving.forEach((id) => staged.add(id));
           notice.textContent = "Salvataggio non confermato. Selezione mantenuta, riprova.";
         } finally {
           saving.clear();
+          schedule();
           update();
         }
       };
       choose.onclick = async () => {
         const { tmdb_id, title } = movies[index];
         if (choose.disabled) return;
+        edited = true;
         choosing = tmdb_id;
         update();
         try {
@@ -726,6 +858,7 @@
         }
       };
       feedback.onclick = () => {
+        edited = true;
         const { tmdb_id, title } = movies[index];
         review(
           panel,
@@ -800,6 +933,26 @@
         panel.querySelector("button")?.focus();
       };
       update();
+      async function restore() {
+        try {
+          const state = await call("selection_state", { run_id: data.run_id });
+          if (state.status !== "selection_state") return;
+          for (const id of state.excluded) {
+            seen.add(id);
+            staged.delete(id);
+          }
+          if (!edited) {
+            choice = state.chosen ?? null;
+            const selected = movies.findIndex((m) => m.tmdb_id === choice);
+            if (index === 0 && selected > 0 && !staged.size) go(selected);
+          }
+          update();
+        } catch {
+          if (!edited) notice.textContent = "Cronologia non sincronizzata.";
+        }
+      }
+      if (window.openai?.callTool || ready) restore();
+      else window.addEventListener("cinema-ready", restore, { once: true });
     }
     window.addEventListener("message", (e) => {
       if (e.source !== parent || e.data?.jsonrpc !== "2.0") return;
@@ -814,12 +967,13 @@
     render(window.openai?.toolOutput);
     if (parent !== window)
       rpc("ui/initialize", {
-        appInfo: { name: "Steerable Cinema", version: "0.5.2" },
+        appInfo: { name: "Steerable Cinema", version: "0.6.0" },
         appCapabilities: {},
         protocolVersion: "2026-01-26",
       })
         .then(() => {
           ready = true;
+          window.dispatchEvent(new Event("cinema-ready"));
           parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
         })
         .catch(() => render(window.openai?.toolOutput));

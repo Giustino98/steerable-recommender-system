@@ -49,6 +49,8 @@ class Session(BaseModel):
     shown: list[int]
     attribution: str
     round: int = 1
+    expanded: bool = False
+    assessed: list[int] = Field(default_factory=list)
 
     def require(self, state: str) -> None:
         if self.state != state:
@@ -57,7 +59,7 @@ class Session(BaseModel):
             )
 
     def remaining(self, excluded: set[int]) -> list[dict]:
-        blocked = excluded.union(self.shown)
+        blocked = excluded.union(self.shown, self.assessed)
         return [movie for movie in self.pool if movie["tmdb_id"] not in blocked]
 
 

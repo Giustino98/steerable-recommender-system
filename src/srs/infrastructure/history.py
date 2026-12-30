@@ -34,6 +34,7 @@ class PostgresHistory:
                     tmdb_id bigint PRIMARY KEY,
                     reaction text NOT NULL CHECK (reaction IN ('liked','disliked','seen','skip'))
                 );
+                ALTER TABLE feedback ADD COLUMN IF NOT EXISTS external_movie jsonb;
                 ALTER TABLE feedback ADD COLUMN IF NOT EXISTS aspects jsonb NOT NULL DEFAULT '{}';
                 ALTER TABLE feedback ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
                 ALTER TABLE feedback ADD COLUMN IF NOT EXISTS run_id text;
@@ -43,7 +44,7 @@ class PostgresHistory:
                     SELECT s.run_id FROM searches s
                     WHERE s.results @> jsonb_build_array(jsonb_build_object('tmdb_id',f.tmdb_id))
                     ORDER BY s.sequence DESC LIMIT 1
-                ) WHERE f.run_id IS NULL;
+                ) WHERE f.run_id IS NULL AND f.external_movie IS NULL;
                 CREATE TABLE IF NOT EXISTS pending_choice (
                     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
                     run_id text NOT NULL,
@@ -89,6 +90,24 @@ class PostgresHistory:
                 "DELETE FROM pending_choice WHERE run_id=%s AND tmdb_id=%s",
                 (run_id, tmdb_id),
             )
+
+    def selection_state(self, run_id: str) -> dict:
+        with self.connect() as db:
+            rows = db.execute(
+                """
+                SELECT CASE WHEN f.reaction <> 'skip' THEN f.tmdb_id END, p.tmdb_id
+                FROM searches s CROSS JOIN LATERAL jsonb_array_elements(s.results) item
+                LEFT JOIN feedback f ON f.tmdb_id=(item->>'tmdb_id')::bigint
+                LEFT JOIN pending_choice p ON p.run_id=s.run_id AND p.tmdb_id=(item->>'tmdb_id')::bigint
+                WHERE s.run_id=%s
+            """,
+                (run_id,),
+            ).fetchall()
+        return dict(
+            status="selection_state",
+            excluded=[r[0] for r in rows if r[0]],
+            chosen=next((r[1] for r in rows if r[1]), None),
+        )
 
     def pending_choice(self) -> dict | None:
         with self.connect() as db:
@@ -142,10 +161,11 @@ class PostgresHistory:
     def profile(self) -> tuple[list[dict], dict[int, int]]:
         with self.connect() as db:
             rows = db.execute("""
-                SELECT f.tmdb_id, f.reaction, f.aspects, item
-                FROM feedback f JOIN searches s ON s.run_id = f.run_id
-                CROSS JOIN LATERAL jsonb_array_elements(s.results) item
-                WHERE (item->>'tmdb_id')::bigint = f.tmdb_id
+                SELECT f.tmdb_id, f.reaction, f.aspects, COALESCE(f.external_movie, item)
+                FROM feedback f LEFT JOIN searches s ON s.run_id = f.run_id
+                LEFT JOIN LATERAL jsonb_array_elements(s.results) item
+                    ON (item->>'tmdb_id')::bigint = f.tmdb_id
+                WHERE f.external_movie IS NOT NULL OR item IS NOT NULL
                 ORDER BY f.updated_at DESC, f.tmdb_id LIMIT 40
             """).fetchall()
         affinity: Counter[int] = Counter()
@@ -291,6 +311,7 @@ class PostgresHistory:
         reaction: Reaction,
         aspects: Aspects | None,
         run_id: str | None,
+        external: dict | None = None,
     ) -> tuple[str | None, int]:
         with self.connect() as db:
             row = db.execute(
@@ -300,6 +321,13 @@ class PostgresHistory:
             """,
                 (Jsonb([{"tmdb_id": tmdb_id}]), run_id, run_id),
             ).fetchone()
+            if (
+                not row
+                and external
+                and external["tmdb_id"] == tmdb_id
+                and run_id is None
+            ):
+                row = (None, None, 1)
             if not row:
                 raise Problem(
                     "unknown_movie",
@@ -307,18 +335,20 @@ class PostgresHistory:
                 )
             db.execute(
                 """
-                INSERT INTO feedback(tmdb_id, reaction, aspects, run_id)
-                VALUES (%s,%s,%s,%s)
-                ON CONFLICT (tmdb_id) DO UPDATE SET reaction=EXCLUDED.reaction,
+                INSERT INTO feedback(tmdb_id, reaction, aspects, run_id, external_movie)
+                VALUES (%s,%s,%s,%s,%s)
+                ON CONFLICT (tmdb_id) DO UPDATE SET reaction=EXCLUDED.reaction, external_movie=EXCLUDED.external_movie,
                     aspects=CASE WHEN %s AND feedback.reaction=EXCLUDED.reaction
                         THEN feedback.aspects ELSE EXCLUDED.aspects END,
                     updated_at=now(), run_id=EXCLUDED.run_id
+                WHERE EXCLUDED.reaction <> 'seen' OR feedback.reaction = 'seen'
             """,
                 (
                     tmdb_id,
                     reaction,
                     Jsonb(aspects.model_dump() if aspects else {}),
                     row[0],
+                    Jsonb(external) if external and not row[0] else None,
                     aspects is None,
                 ),
             )
