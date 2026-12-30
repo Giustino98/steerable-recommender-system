@@ -91,7 +91,8 @@ class Catalog:
 
 def server(store, catalog):
     mcp = FastMCP("test")
-    register_tools(mcp, Recommendations(store, catalog))
+    service = Recommendations(store, catalog)
+    register_tools(mcp, lambda: service)
     return mcp
 
 
@@ -343,7 +344,9 @@ def test_catalog_titles_are_explicit_opt_in(monkeypatch):
 
 
 def test_outbound_span_has_route_without_params_or_exception_message(monkeypatch):
-    from srs.adapters import tmdb
+    from srs.adapters.tmdb import TmdbCatalog
+
+    tmdb = TmdbCatalog(None, "fixture")
 
     exporter = InMemorySpanExporter()
     provider = TracerProvider()

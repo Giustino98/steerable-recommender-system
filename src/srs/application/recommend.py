@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from secrets import token_urlsafe
 
-from srs.adapters.contracts import Catalog, History
+from srs.application.ports import Catalog, History
 from srs.application.retrieval import Retrieval
 from srs.domain.constraints import country_code, validate_constraints
 from srs.domain.entities import Session

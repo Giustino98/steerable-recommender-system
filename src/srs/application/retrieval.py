@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 
-from srs.adapters.contracts import Catalog
+from srs.application.ports import Catalog
 from srs.domain.constraints import country_code, validate_constraints
 from srs.domain.errors import Problem
 from srs.domain.ranking import combine, prioritize

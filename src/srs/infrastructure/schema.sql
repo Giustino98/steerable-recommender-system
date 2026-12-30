@@ -1,39 +1,48 @@
-CREATE TABLE IF NOT EXISTS searches (
+CREATE TABLE users (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    subject text NOT NULL UNIQUE
+);
+CREATE TABLE searches (
     sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    run_id text UNIQUE NOT NULL,
+    user_id bigint NOT NULL REFERENCES users ON DELETE CASCADE,
+    run_id text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     request jsonb NOT NULL,
-    results jsonb NOT NULL
+    results jsonb NOT NULL,
+    session_id text,
+    round_number int,
+    UNIQUE (user_id, run_id)
 );
-CREATE TABLE IF NOT EXISTS feedback (
-    tmdb_id bigint PRIMARY KEY,
-    reaction text NOT NULL CHECK (reaction IN ('liked','disliked','seen','skip'))
+CREATE INDEX recent_searches ON searches (user_id, sequence DESC);
+CREATE TABLE feedback (
+    user_id bigint NOT NULL REFERENCES users ON DELETE CASCADE,
+    tmdb_id bigint NOT NULL,
+    reaction text NOT NULL CHECK (reaction IN ('liked','disliked','seen','skip')),
+    external_movie jsonb,
+    aspects jsonb NOT NULL DEFAULT '{}',
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    run_id text,
+    PRIMARY KEY (user_id, tmdb_id),
+    FOREIGN KEY (user_id,run_id) REFERENCES searches(user_id,run_id)
 );
-ALTER TABLE feedback ADD COLUMN IF NOT EXISTS external_movie jsonb;
-ALTER TABLE feedback ADD COLUMN IF NOT EXISTS aspects jsonb NOT NULL DEFAULT '{}';
-ALTER TABLE feedback ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
-ALTER TABLE feedback ADD COLUMN IF NOT EXISTS run_id text;
-ALTER TABLE searches ADD COLUMN IF NOT EXISTS session_id text;
-ALTER TABLE searches ADD COLUMN IF NOT EXISTS round_number int;
-UPDATE feedback f SET run_id = (
-    SELECT s.run_id FROM searches s
-    WHERE s.results @> jsonb_build_array(jsonb_build_object('tmdb_id',f.tmdb_id))
-    ORDER BY s.sequence DESC LIMIT 1
-) WHERE f.run_id IS NULL AND f.external_movie IS NULL;
-CREATE TABLE IF NOT EXISTS pending_choice (
-    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+CREATE TABLE pending_choice (
+    user_id bigint PRIMARY KEY REFERENCES users ON DELETE CASCADE,
     run_id text NOT NULL,
-    tmdb_id bigint NOT NULL
+    tmdb_id bigint NOT NULL,
+    FOREIGN KEY (user_id,run_id) REFERENCES searches(user_id,run_id)
 );
-CREATE TABLE IF NOT EXISTS user_settings (
-    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+CREATE TABLE user_settings (
+    user_id bigint PRIMARY KEY REFERENCES users ON DELETE CASCADE,
     settings jsonb NOT NULL
 );
-CREATE TABLE IF NOT EXISTS recommendation_sessions (
-    session_id text PRIMARY KEY,
-    run_id text NOT NULL UNIQUE,
+CREATE TABLE recommendation_sessions (
+    user_id bigint NOT NULL REFERENCES users ON DELETE CASCADE,
+    session_id text NOT NULL,
+    run_id text NOT NULL,
     state text NOT NULL CHECK (state IN ('assessing','presented')),
     payload jsonb NOT NULL,
-    expires_at timestamptz NOT NULL
+    expires_at timestamptz NOT NULL,
+    PRIMARY KEY (user_id,session_id),
+    UNIQUE (user_id,run_id)
 );
-CREATE INDEX IF NOT EXISTS sessions_expiry ON recommendation_sessions (expires_at);
+CREATE INDEX sessions_expiry ON recommendation_sessions (expires_at);

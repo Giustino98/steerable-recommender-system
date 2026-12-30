@@ -7,21 +7,26 @@ import pytest
 if os.getenv("SRS_TEST_DB") != "yes":
     pytest.skip("Run make test with an isolated database", allow_module_level=True)
 
-from srs.adapters import tmdb
 from srs.adapters.history import PostgresHistory
-from srs.infrastructure.postgres import Postgres
+from srs.adapters.tmdb import TmdbCatalog
+from srs.infrastructure.postgres import postgres
 from srs.server import build_server
 
 
 @pytest.fixture
 def database():
-    db = Postgres(os.environ["DATABASE_URL"])
-    db.initialize()
-    return db
+    with postgres(os.environ["DATABASE_URL"], local=True) as db:
+        yield db
 
 
-def test_mcp_tools(monkeypatch, database):
-    db = PostgresHistory(database)
+@pytest.fixture
+def mcp():
+    with build_server() as server:
+        yield server
+
+
+def test_mcp_tools(monkeypatch, database, mcp):
+    db = PostgresHistory.for_viewer(database, "local")
     with database.connect() as conn:
         conn.execute(
             "TRUNCATE pending_choice, searches, feedback, user_settings, recommendation_sessions"
@@ -31,9 +36,9 @@ def test_mcp_tools(monkeypatch, database):
         assert filters.director == "Paul Thomas Anderson"
         return [dict(id=7, title="Example", genre_ids=[12])]
 
-    monkeypatch.setattr(tmdb, "sample", sample)
+    monkeypatch.setattr(TmdbCatalog, "sample", staticmethod(sample))
     monkeypatch.setattr(
-        tmdb,
+        TmdbCatalog,
         "verify",
         lambda *args: dict(
             tmdb_id=7,
@@ -44,11 +49,12 @@ def test_mcp_tools(monkeypatch, database):
         ),
     )
     monkeypatch.setattr(
-        tmdb,
+        TmdbCatalog,
         "providers",
-        lambda country: dict(country=country, providers=[dict(id=8, name="Fixture")]),
+        lambda self, country: dict(
+            country=country, providers=[dict(id=8, name="Fixture")]
+        ),
     )
-    mcp = build_server()
 
     async def exercise():
         async with fastmcp.Client(mcp) as client:
@@ -76,7 +82,7 @@ def test_mcp_tools(monkeypatch, database):
                         "SELECT payload FROM recommendation_sessions"
                     ).fetchone()
                 )
-            restored = PostgresHistory(database).load(run["run_id"])
+            restored = PostgresHistory.for_viewer(database, "local").load(run["run_id"])
             assert restored.pool[0]["tmdb_id"] == 7
             finish = dict(run_id=run["run_id"], assessments=[])
             assert (await call("finish_recommendation", **finish))[
@@ -148,7 +154,7 @@ def test_expired_run_and_concurrent_finish(database):
     from srs.domain.errors import Problem
     from srs.domain.value_objects import Plan
 
-    db = PostgresHistory(database)
+    db = PostgresHistory.for_viewer(database, "local")
     run = Session(
         session_id=token_urlsafe(10),
         run_id=token_urlsafe(10),
@@ -173,13 +179,13 @@ def test_expired_run_and_concurrent_finish(database):
         db.load(run.run_id)
 
 
-def test_seen_batch_is_atomic_and_preserves_feedback(database):
+def test_seen_batch_is_atomic_and_preserves_feedback(database, mcp):
     from secrets import token_urlsafe
 
     from srs.domain.entities import Session
     from srs.domain.value_objects import Aspects, Plan
 
-    db = PostgresHistory(database)
+    db = PostgresHistory.for_viewer(database, "local")
     run = Session(
         session_id=token_urlsafe(10),
         run_id=token_urlsafe(10),
@@ -199,7 +205,7 @@ def test_seen_batch_is_atomic_and_preserves_feedback(database):
     db.react(101, "liked", Aspects(appreciated=["quiet"]), run.run_id)
 
     async def exercise():
-        async with fastmcp.Client(build_server()) as client:
+        async with fastmcp.Client(mcp) as client:
 
             async def seen(ids):
                 reply = await client.call_tool(
@@ -228,8 +234,8 @@ def test_seen_batch_is_atomic_and_preserves_feedback(database):
     assert latest["active_state"] == "assessing"
 
 
-def test_external_feedback_without_fake_search(monkeypatch, database):
-    db = PostgresHistory(database)
+def test_external_feedback_without_fake_search(monkeypatch, database, mcp):
+    db = PostgresHistory.for_viewer(database, "local")
     before = db.recent()
 
     def request(path, params):
@@ -242,10 +248,10 @@ def test_external_feedback_without_fake_search(monkeypatch, database):
         assert path == "/movie/9998"
         return dict(title="Example", genres=[{"id": 42}])
 
-    monkeypatch.setattr(tmdb, "request", request)
+    monkeypatch.setattr(TmdbCatalog, "request", staticmethod(request))
 
     async def exercise():
-        async with fastmcp.Client(build_server()) as client:
+        async with fastmcp.Client(mcp) as client:
 
             async def record(year, reaction):
                 return (

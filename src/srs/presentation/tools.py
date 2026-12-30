@@ -28,7 +28,7 @@ FILTER_HELP = (
     "original_language (ISO 639-1), exact English keyword, similar_to (movie title) and similar_year (seed year). "
     "Keep explicit filters on follow-ups unless changed. Never relax silently."
 )
-WIDGET = "ui://cinema/selection-v061.html"
+WIDGET = "ui://cinema/selection-v070.html"
 INSTRUCTIONS = (
     "Do not invent numeric thresholds or hard constraints. Use only explicit hard filters from the first search onward. For similarity prefer plan strategies with exact titles and years plus complementary keywords. "
     "When a new subscription is mentioned offer streaming_picker with the complete proposed set for confirmation. Never save without consent. "
@@ -85,7 +85,7 @@ def execute(action: Callable[[], dict]) -> dict:
         return {"status": "error", "code": "invalid_input", "action": str(exc)}
 
 
-def register_tools(mcp: FastMCP, service: Recommendations) -> None:
+def register_tools(mcp: FastMCP, service: Callable[[], Recommendations]) -> None:
     mcp.add_middleware(TraceTools())
 
     @mcp.resource(
@@ -112,8 +112,8 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
     def srs_ping() -> dict:
         return {
             "status": "ok",
-            "version": "0.6.1",
-            "stage": "M3",
+            "version": "0.7.0",
+            "stage": "M4",
             "catalog_configured": bool(os.getenv("TMDB_READ_TOKEN", "").strip()),
         }
 
@@ -134,7 +134,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         description="Resolve streaming subscriptions to TMDB IDs for a two-letter country.",
     )
     def list_streaming_providers(country: str = "IT") -> dict:
-        return execute(lambda: service.providers(country))
+        return execute(lambda: service().providers(country))
 
     @mcp.tool(
         annotations=LIVE,
@@ -150,7 +150,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         filters: MovieFilters | None = None,
     ) -> dict:
         return execute(
-            lambda: service.discover(
+            lambda: service().discover(
                 country, provider_ids, genre_ids, max_runtime, limit, filters=filters
             )
         )
@@ -160,7 +160,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         description="Read subscriptions and recent searches first. When settings are missing, ask to save or use once before searching. Stay in the plugin. Suggested does not imply watched.",
     )
     def movie_history() -> dict:
-        return service.context()
+        return service().context()
 
     @mcp.tool(
         annotations={**WRITE, "destructiveHint": True, "openWorldHint": True},
@@ -189,7 +189,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
                 status="needs_confirmation",
                 action="Ask in chat, resolve IDs with list_streaming_providers and call configure_streaming with confirmed=true only after approval.",
             )
-        data = await to_thread(execute, lambda: service.providers(country))
+        data = await to_thread(execute, lambda: service().providers(country))
         if "providers" not in data:
             return data
         providers = data["providers"]
@@ -234,7 +234,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
             provider_ids = [int(value) for value in values]
         ids = provider_ids
         return await to_thread(
-            execute, lambda: service.configure(country, providers, ids)
+            execute, lambda: service().configure(country, providers, ids)
         )
 
     @mcp.tool(
@@ -263,7 +263,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         replace_constraints: bool = False,
     ) -> dict:
         return execute(
-            lambda: service.start(
+            lambda: service().start(
                 country,
                 provider_ids,
                 Intent(
@@ -288,7 +288,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         description="Before finishing a sparse pool, add up to four new complementary strategies once. Preserve all earlier constraints and candidates. Score the combined pool using the new run_id.",
     )
     def expand_recommendation(run_id: str, plan: Plan) -> dict:
-        return execute(lambda: service.expand(run_id, plan))
+        return execute(lambda: service().expand(run_id, plan))
 
     @mcp.tool(
         annotations=READ,
@@ -297,7 +297,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         description="Restore selection and feedback for these cards.",
     )
     def selection_state(run_id: str) -> dict:
-        return service.selection_state(run_id)
+        return service().selection_state(run_id)
 
     @mcp.tool(
         annotations={**WRITE, "destructiveHint": True, "openWorldHint": True},
@@ -307,7 +307,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         title: Name, year: Year, reaction: Reaction, aspects: Aspects | None = None
     ) -> dict:
         return execute(
-            lambda: service.feedback_by_title(title, year, reaction, aspects)
+            lambda: service().feedback_by_title(title, year, reaction, aspects)
         )
 
     @mcp.tool(
@@ -315,7 +315,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         description="Reuse unassessed candidates under the same constraints. Follow guidance before finishing.",
     )
     def more_recommendations(run_id: str) -> dict:
-        return execute(lambda: service.more(run_id))
+        return execute(lambda: service().more(run_id))
 
     @mcp.tool(
         annotations={**WRITE, "openWorldHint": True},
@@ -333,7 +333,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
     def finish_recommendation(
         run_id: str, assessments: list[Assessment], directions: list[str] | None = None
     ) -> dict:
-        return execute(lambda: service.finish(run_id, assessments, directions))
+        return execute(lambda: service().finish(run_id, assessments, directions))
 
     @mcp.tool(
         annotations={**WRITE, "destructiveHint": True},
@@ -347,7 +347,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         aspects: Aspects | None = None,
         run_id: str | None = None,
     ) -> dict:
-        return execute(lambda: service.feedback(tmdb_id, reaction, aspects, run_id))
+        return execute(lambda: service().feedback(tmdb_id, reaction, aspects, run_id))
 
     @mcp.tool(
         annotations={**WRITE, "idempotentHint": True},
@@ -356,7 +356,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         description="Mark 1–16 explicitly selected films from one completed recommendation as seen. Previous reactions and reasons are preserved. Never infer viewing from a request for alternatives.",
     )
     def mark_movies_seen(run_id: str, tmdb_ids: list[int]) -> dict:
-        return execute(lambda: service.mark_seen(run_id, tmdb_ids))
+        return execute(lambda: service().mark_seen(run_id, tmdb_ids))
 
     @mcp.tool(
         annotations={**WRITE, "destructiveHint": True, "idempotentHint": True},
@@ -365,7 +365,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         description="Replace tonight's pending choice only on explicit selection. Dismiss only if explicitly skipped. Neither marks watched.",
     )
     def choose_movie(run_id: str, tmdb_id: int, dismiss: bool = False) -> dict:
-        return execute(lambda: service.choice(run_id, tmdb_id, dismiss))
+        return execute(lambda: service().choice(run_id, tmdb_id, dismiss))
 
     @mcp.tool(
         annotations=READ,
@@ -374,7 +374,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         description="Offer optional feedback for the pending selection. Continue other requests without waiting.",
     )
     def review_choice() -> dict:
-        return service.review_choice()
+        return service().review_choice()
 
     @mcp.tool(
         annotations=READ,
@@ -392,7 +392,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         description="Offer subscriptions to save or use once. Pass proposed full provider_ids only as editable suggestions. Wait for selection.",
     )
     def streaming_picker(country: str, provider_ids: list[int] | None = None) -> dict:
-        return execute(lambda: service.streaming_options(country, provider_ids))
+        return execute(lambda: service().streaming_options(country, provider_ids))
 
     @mcp.tool(
         annotations=READ,
