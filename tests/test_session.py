@@ -179,7 +179,7 @@ def test_pool_flow_and_private_traces(monkeypatch):
             assert len(result["additional_movies"]) == 7
             assert result["deck_size"] == 10
             assert len(store.active.shown) == 10
-            assert result["remaining"] == 38
+            assert result["remaining"] == 36
             more = await tool("more_recommendations", run_id=run["run_id"])
             assert more["session_id"] == run["session_id"]
             assert len(catalog.calls) == 4
@@ -533,5 +533,73 @@ def test_mixed_feedback_is_soft_context_only_when_personalization_is_enabled():
                 )
             ).structured_content
             assert "fit_guidance" not in private and not private["taste_profile"]
+
+    asyncio.run(exercise())
+
+
+def test_expansion_keeps_originals_constraints_and_runs_only_once():
+    async def exercise():
+        store = Store()
+        catalog = Catalog()
+        async with Client(server(store, catalog)) as client:
+
+            async def tool(name, **args):
+                return (await client.call_tool(name, args)).structured_content
+
+            initial = await tool(
+                "start_recommendation",
+                country="IT",
+                provider_ids=[8],
+                prefer=[],
+                avoid=["gore"],
+                filters={"year_from": 2020},
+                plan={"strategies": [{"keyword": "1"}]},
+            )
+            original = {m["tmdb_id"] for m in initial["candidates"]}
+            args = dict(plan={"strategies": [{"keyword": "2"}]})
+            expanded = await tool(
+                "expand_recommendation", run_id=initial["run_id"], **args
+            )
+            assert expanded["can_expand"] is False
+            assert expanded["run_id"] != initial["run_id"]
+            assert expanded["request"] == initial["request"]
+            assert expanded["session_id"] == initial["session_id"]
+            assert catalog.calls[-1].year_from == 2020
+            combined = {m["tmdb_id"] for m in expanded["candidates"]}
+            assert original < combined and len(combined) == len(expanded["candidates"])
+            assert (
+                await tool("expand_recommendation", run_id=expanded["run_id"], **args)
+            )["code"] == "already_expanded"
+            assert (
+                await tool("expand_recommendation", run_id=initial["run_id"], **args)
+            )["code"] == "unknown_run"
+
+    asyncio.run(exercise())
+
+
+def test_sparse_pool_preserved_when_extra_seed_is_unresolved():
+    async def exercise():
+        catalog = Catalog()
+        sample = catalog.sample
+        catalog.sample = lambda *args: sample(*args)[:2]
+        async with Client(server(Store(), catalog)) as client:
+            first = (
+                await client.call_tool(
+                    "start_recommendation",
+                    dict(country="IT", provider_ids=[8], prefer=[], avoid=[]),
+                )
+            ).structured_content
+            assert first["next_tool"] == "expand_recommendation"
+            expanded = (
+                await client.call_tool(
+                    "expand_recommendation",
+                    dict(
+                        run_id=first["run_id"],
+                        plan={"strategies": [{"keyword": "missing"}]},
+                    ),
+                )
+            ).structured_content
+            assert expanded["candidates"] == first["candidates"]
+            assert expanded["next_tool"] == "finish_recommendation"
 
     asyncio.run(exercise())

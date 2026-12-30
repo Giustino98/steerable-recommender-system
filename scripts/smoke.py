@@ -9,6 +9,8 @@ URL = "http://127.0.0.1:8787/mcp"
 PROBE = "probe_recommendation_context"
 WRITES = {
     "choose_movie",
+    "expand_recommendation",
+    "record_title_feedback",
     "start_recommendation",
     "finish_recommendation",
     "record_movie_feedback",
@@ -18,6 +20,7 @@ WRITES = {
 }
 NAMES = WRITES | {
     "widget_action",
+    "selection_state",
     "review_choice",
     "direction_picker",
     "streaming_picker",
@@ -52,7 +55,7 @@ async def main():
     print("MCP tools", len(tools))
     async with Client(URL, timeout=15) as client:
         ping = await call(client, "srs_ping", {})
-        assert ping["stage"] == "M3" and ping["version"] == "0.5.2", ping
+        assert ping["stage"] == "M3" and ping["version"] == "0.6.0", ping
         for tool in tools:
             if tool.name in {"start_recommendation", "discover_available_movies"}:
                 assert "filters" in tool.inputSchema["properties"]

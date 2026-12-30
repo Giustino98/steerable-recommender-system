@@ -14,7 +14,7 @@ const selection = (id) => ({
     included_on: [{ name: "TV" }],
   })),
 });
-function fixture(data, handler) {
+function fixture(data, handler, state = {}) {
   const calls = [],
     messages = [];
   const { window } = new JSDOM(html, {
@@ -24,6 +24,7 @@ function fixture(data, handler) {
         toolOutput: data,
         sendFollowUpMessage: async (m) => messages.push(m.prompt),
         callTool: async (name, args) => {
+          if (name === "selection_state") return { status: "selection_state", excluded: [], ...state };
           if (name === "widget_action") return { status: "received" };
           calls.push({ name, args });
           return { structuredContent: await handler(name, args) };
@@ -33,36 +34,39 @@ function fixture(data, handler) {
   });
   const doc = window.document;
   const button = (label) => [...doc.querySelectorAll("button")].find((el) => el.textContent === label);
-  return { doc, calls, messages, button };
+  function step(key) {
+    doc.querySelector(".deck").dispatchEvent(new window.KeyboardEvent("keydown", { key }));
+  }
+  return { doc, calls, messages, button, step };
 }
 function deckData() {
   return { ...selection(0), additional_movies: [3, 6, 9].flatMap((id) => selection(id).movies) };
 }
 
-test("all twelve films are local, from native scroll and keyboard to the last arrow", async () => {
-  const { calls, doc, messages, button } = fixture(deckData());
+test("all twelve films are local, from native scroll and keyboard without navigation arrows", async () => {
+  const { calls, doc, messages, button, step } = fixture(deckData());
   const position = () => doc.querySelector(".counter").textContent;
   assert.equal(doc.querySelectorAll(".slide").length, 12);
   assert.equal(doc.querySelectorAll("b").length, 0);
-  assert.ok(button("↑").disabled);
+  assert.equal(button("↑"), undefined);
   assert.ok(button("Chiedi altri film in chat").hidden);
   for (let i = 2; i <= 12; i++) {
-    button("↓").click();
+    step("ArrowRight");
     assert.equal(position(), i + " / 12");
   }
-  assert.ok(button("↓").disabled);
+  assert.equal(button("↓"), undefined);
   assert.ok(!button("Chiedi altri film in chat").hidden);
-  button("↑").click();
+  step("ArrowLeft");
   assert.equal(position(), "11 / 12");
   const deck = doc.querySelector(".deck");
-  Object.defineProperty(deck, "clientHeight", { value: 320 });
-  deck.scrollTop = 5 * 320;
+  Object.defineProperty(deck, "clientWidth", { value: 320 });
+  deck.scrollLeft = 5 * 320;
   deck.dispatchEvent(new doc.defaultView.Event("scroll"));
   assert.equal(position(), "6 / 12");
-  deck.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "ArrowUp" }));
+  deck.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "ArrowLeft" }));
   assert.equal(position(), "5 / 12");
   assert.equal(calls.length + messages.length, 0);
-  await button("Approfondisci ↗").onclick();
+  await button("Approfondisci senza spoiler").onclick();
   assert.match(messages[0], /Film 5.*senza spoiler/);
   assert.doesNotMatch(messages[0], /opaque/);
   assert.equal(calls.length, 0);
@@ -73,56 +77,57 @@ test("seen saves a snapshot and lets users browse and select more during a slow 
   const pending = new Promise((done) => {
     resolve = done;
   });
-  const { calls, doc, messages, button } = fixture(deckData(), () => pending);
+  const { calls, doc, messages, button, step } = fixture(deckData(), () => pending);
   button("Già visto").click();
   button("Annulla visto").click();
   button("Già visto").click();
-  button("↓").click();
+  step("ArrowRight");
   button("Già visto").click();
   assert.equal(calls.length + messages.length, 0);
-  const save = button("Salva visti (2)").onclick();
-  assert.ok(button("Salvataggio in corso…").disabled);
+  const save = button("Riprova salvataggio").onclick();
+  assert.ok(button("Salvo…").disabled);
   assert.ok(!doc.querySelector("main").inert);
   assert.equal(calls[0].name, "mark_movies_seen");
   assert.deepEqual([...calls[0].args.tmdb_ids], [1, 2]);
   assert.equal(calls[0].args.run_id, "opaque0");
-  button("↓").click();
+  step("ArrowRight");
   button("Già visto").click();
   resolve({ status: "saved", added: 1, preserved: 1 });
   await save;
-  assert.ok(!button("Salva visti (1)").disabled);
+  assert.ok(button("Annulla visto"));
+  button("Annulla visto").click();
   assert.deepEqual(
     [...doc.querySelectorAll(".badge:not(:empty)")].map((el) => el.textContent),
-    ["Visto", "Visto", "Da salvare"],
+    ["Visto", "Visto"],
   );
   assert.equal(calls.length, 1);
 });
 
 test("an unconfirmed save can be retried with new selections", async () => {
   let fail = true;
-  const { button, calls, doc } = fixture(deckData(), () => {
+  const { button, calls, doc, step } = fixture(deckData(), () => {
     if (fail) throw Error();
     return { status: "saved", added: 2, preserved: 0 };
   });
   button("Già visto").click();
-  const save = button("Salva visti (1)").onclick();
-  button("↓").click();
+  const save = button("Riprova salvataggio").onclick();
+  step("ArrowRight");
   button("Già visto").click();
   await save;
   assert.match(doc.querySelector("#status").textContent, /riprova/);
   fail = false;
-  await button("Salva visti (2)").onclick();
+  await button("Riprova salvataggio").onclick();
   assert.deepEqual([...calls[1].args.tmdb_ids].sort(), [1, 2]);
   assert.equal(doc.querySelectorAll(".badge:not(:empty)").length, 2);
 });
 test("temporary skip is reversible and similar search requires just one explicit chat action", async () => {
-  const { button, messages, calls, doc } = fixture(selection(0));
+  const { button, messages, calls, doc, step } = fixture(selection(0));
   button("Non stasera").click();
   assert.equal(doc.querySelector(".counter").textContent, "2 / 3");
-  button("↑").click();
+  step("ArrowLeft");
   button("Annulla salto").click();
   assert.equal(calls.length + messages.length, 0);
-  await button("Cerca simili ↗").onclick();
+  await button("Cerca simili").onclick();
   assert.equal(messages.length, 1);
   assert.match(messages[0], /simili a «Film 1»/);
   assert.doesNotMatch(messages[0], /salta/);
@@ -134,17 +139,17 @@ test("temporary skip is reversible and similar search requires just one explicit
   assert.match(messages[1], /Ridiamo, Suspense/);
 });
 test("choosing an extra preserves its run and one positive judgment includes both types of aspects", async () => {
-  const { calls, messages, button, doc } = fixture(deckData(), (name) => ({
+  const { calls, messages, button, doc, step } = fixture(deckData(), (name) => ({
     status: name === "choose_movie" ? "chosen" : "saved",
   }));
-  for (let i = 0; i < 5; i++) button("↓").click();
+  for (let i = 0; i < 5; i++) step("ArrowRight");
   const chosen = button("Scelgo questo").onclick();
-  button("↓").click();
+  step("ArrowRight");
   await chosen;
   assert.equal(calls[0].args.run_id, "opaque0");
   assert.equal(calls[0].args.tmdb_id, 6);
   assert.ok(button("Lascia un giudizio").hidden);
-  button("↑").click();
+  step("ArrowLeft");
   assert.ok(!button("Lascia un giudizio").hidden);
   button("Lascia un giudizio").click();
   button("Mi è piaciuto").click();
@@ -166,7 +171,7 @@ test("a single available film supports requesting more and dismissing its remind
   const { button, messages } = fixture(data, (_, args) => ({
     status: args.dismiss ? "dismissed" : "chosen",
   }));
-  assert.ok(button("↑").disabled && button("↓").disabled);
+  assert.equal(button("↑"), undefined);
   await button("Scelgo questo").onclick();
   button("Lascia un giudizio").click();
   await button("Salta").onclick();
@@ -178,7 +183,7 @@ test("a single available film supports requesting more and dismissing its remind
 test("temporary subscriptions do not write settings", async () => {
   const data = { status: "platforms", country: "IT", providers: [{ name: "Test TV", id: 8 }], selected: [8] };
   for (const save of [false, true]) {
-    const { calls, messages, button } = fixture(data, () => ({ status: "saved" }));
+    const { calls, messages, button, step } = fixture(data, () => ({ status: "saved" }));
     await button(save ? "Salva e continua" : "Solo stasera").onclick();
     assert.equal(calls.length, Number(save));
     assert.match(messages[0], /Test TV/);
@@ -200,16 +205,39 @@ test("MCP Apps bridge renders the selection once on repeated delivery", async ()
         deliver(deckData());
         deliver(deckData());
       }
-      if (method === "tools/call") requests.push(params.name);
+      if (method === "tools/call") {
+        requests.push(params.name);
+        reply({ id, result: { structuredContent: { status: "selection_state", excluded: [] } } });
+      }
     };
     doc.open();
     doc.write(html);
     doc.close();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(requests, []);
+    assert.deepEqual(requests, ["selection_state"]);
     assert.equal(doc.querySelectorAll(".slide").length, 12);
     assert.equal(doc.querySelector(".counter").textContent, "1 / 12");
   } finally {
     host.close();
   }
+});
+
+test("reopening restores choice and previous views without a write", async () => {
+  const { doc, button, calls } = fixture(deckData(), undefined, { chosen: 6, excluded: [2] });
+  await new Promise((done) => setImmediate(done));
+  assert.equal(doc.querySelector(".counter").textContent, "6 / 12");
+  assert.ok(button("✓ Scelto"));
+  doc.querySelectorAll(".progress button")[1].click();
+  assert.ok(button("Visto").disabled);
+  assert.equal(calls.length, 0);
+});
+test("automatic save allows undo and writes exactly once", async () => {
+  const { button, calls } = fixture(deckData(), () => ({ status: "saved", added: 1, preserved: 0 }));
+  button("Già visto").click();
+  button("Annulla visto").click();
+  assert.equal(calls.length, 0);
+  button("Già visto").click();
+  await new Promise((done) => setTimeout(done, 2100));
+  assert.equal(calls.length, 1);
+  assert.ok(button("Visto").disabled);
 });

@@ -10,7 +10,7 @@ from fastmcp.tools.base import ToolResult
 from mcp.types import CallToolRequestParams
 
 from srs.application.recommend import Recommendations
-from srs.domain.filters import MovieFilters
+from srs.domain.filters import MovieFilters, Name, Year
 from srs.domain.intent import InvalidInput, context_probe
 from srs.domain.recommendations import Aspects, Assessment, Intent, Problem, Reaction
 from srs.domain.retrieval import Plan
@@ -24,8 +24,12 @@ FILTER_HELP = (
     "original_language (ISO 639-1), exact English keyword, similar_to (movie title) and similar_year (seed year). "
     "Keep explicit filters on follow-ups unless changed. Never relax silently."
 )
-WIDGET = "ui://cinema/selection-v052.html"
+WIDGET = "ui://cinema/selection-v060.html"
 INSTRUCTIONS = (
+    "Do not invent numeric thresholds or hard constraints. Use only explicit hard filters from the first search onward. For similarity prefer plan strategies with exact titles and years plus complementary keywords. "
+    "When a new subscription is mentioned offer streaming_picker with the complete proposed set for confirmation. Never save without consent. "
+    "Record explicit film judgments outside recommendations with record_title_feedback after resolving the year. Ask when ambiguous. "
+    "Use only the last successful selection matching the current constraints. After no_match never substitute older results. Never invent numeric scores. "
     "For recommendations call movie_history first. Use confirmed settings or explicit one-time country and subscriptions. "
     "When pending_choice exists on a subsequent visit, show review_choice once without blocking the new search. "
     "When missing confirm country then use streaming_picker. For changes include the existing and new subscriptions as suggestions. "
@@ -44,7 +48,7 @@ INSTRUCTIONS = (
     "If expired, exclude already proposed titles by ID when continuing. Keep visible replies brief with cards. Never print technical IDs. "
     "Use available context privately for film criteria and semantic ranking. Never send transcripts, personal circumstances or sensitive data. "
     "Plan up to four complementary retrieval strategies, preserving explicit hard filters. "
-    "On needs_semantic_assessment consider the entire pool. Apply fit_guidance when present. Respect assessment_count and immediately call finish_recommendation. "
+    "On needs_semantic_assessment consider the entire pool. Apply fit_guidance when present. Prefer fresh titles on comparable fit. If fewer than ten good matches and can_expand, call expand_recommendation once before finish_recommendation. Respect assessment_count and use the latest run_id. "
     "Present only the top three in movies. Leave additional_movies for browsing. For more, call more_recommendations with the latest completed run_id. "
     "For a change of direction or exhausted pool, start_recommendation with previous_run_id and restate constraints. "
     "Save explicit feedback once per movie in a single record_movie_feedback call combining reaction and any stated aspects. Not tonight is temporary. "
@@ -109,6 +113,8 @@ class TraceTools(Middleware):
             for key in (
                 "remaining",
                 "deck_size",
+                "below_target",
+                "can_expand",
                 "next_tool",
                 "issues",
                 "reaction",
@@ -175,7 +181,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
     def srs_ping() -> dict:
         return {
             "status": "ok",
-            "version": "0.5.2",
+            "version": "0.6.0",
             "stage": "M3",
             "catalog_configured": bool(os.getenv("TMDB_READ_TOKEN", "").strip()),
         }
@@ -305,7 +311,7 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         description=(
             "Start a search using saved platforms unless overridden. For broad requests use plan.strategies with up to 4 distinct keyword (exact English) or similar_to seeds. Put all hard constraints in filters. For a replan supply previous_run_id and repeat current constraints. Use replace_constraints=true only after the user changes hard constraints. Set personalize=false to ignore historical tastes. "
             "Use at most 8 tags per list, each up to 60 characters. Prefer is transient. Avoid persists for explicit exclusions only. Use [] for inferred preferences and surprise requests. Put optional tastes in remembered only (max 8 short tags, 60 characters each). Discovery 0 favors fit, 100 novelty. "
-            "Use exclude_ids for this search only. Continue with finish_recommendation. "
+            "Use exclude_ids for this search only. Never infer rating or vote cutoffs. Follow guidance before finishing. "
             + FILTER_HELP
         ),
     )
@@ -347,8 +353,35 @@ def register_tools(mcp: FastMCP, service: Recommendations) -> None:
         )
 
     @mcp.tool(
+        annotations={**WRITE, "openWorldHint": True},
+        description="Before finishing a sparse pool, add up to four new complementary strategies once. Preserve all earlier constraints and candidates. Score the combined pool using the new run_id.",
+    )
+    def expand_recommendation(run_id: str, plan: Plan) -> dict:
+        return execute(lambda: service.expand(run_id, plan))
+
+    @mcp.tool(
+        annotations=READ,
+        app={"visibility": ["app"]},
+        meta={"openai/widgetAccessible": True},
+        description="Restore selection and feedback for these cards.",
+    )
+    def selection_state(run_id: str) -> dict:
+        return service.history.selection_state(run_id)
+
+    @mcp.tool(
+        annotations={**WRITE, "destructiveHint": True, "openWorldHint": True},
+        description="Save explicit feedback on a film outside the selections using exact title and release year. Ask if ambiguous. Do not infer viewing from a comparison.",
+    )
+    def record_title_feedback(
+        title: Name, year: Year, reaction: Reaction, aspects: Aspects | None = None
+    ) -> dict:
+        return execute(
+            lambda: service.feedback_by_title(title, year, reaction, aspects)
+        )
+
+    @mcp.tool(
         annotations=WRITE,
-        description="Reuse the last completed run's unseen pool under the same constraints. Follow with finish_recommendation.",
+        description="Reuse unassessed candidates under the same constraints. Follow guidance before finishing.",
     )
     def more_recommendations(run_id: str) -> dict:
         return execute(lambda: service.more(run_id))
