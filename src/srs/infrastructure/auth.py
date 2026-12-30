@@ -55,6 +55,7 @@ class GoogleAuth(GoogleProvider):
             allowed_client_redirect_uris=[
                 "https://chatgpt.com/connector_platform_oauth_redirect",
                 "https://chatgpt.com/connector/oauth/*",
+                "https://claude.ai/api/mcp/auth_callback",
             ],
             forward_resource=False,
             jwt_signing_key=key,
