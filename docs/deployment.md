@@ -11,7 +11,7 @@ Use one Render web service and one Neon database. Local Docker and cloud history
 ## GitHub and Render
 
 1. In GitHub Settings → Developer settings → OAuth Apps create a dedicated OAuth App. Use the planned Render origin as Homepage URL and append /auth/callback for the authorization callback. If Render assigns a different hostname, update both URLs before connecting ChatGPT. Leave Device Flow off. Generate a client secret. No repository permissions are requested by the application.
-2. In Render choose New → Web Service, connect the private GitHub repository, select main, Docker and the root Dockerfile. Leave root directory and Docker Command blank. Choose one paid instance near Neon. Use the default TCP health check. The protected /mcp endpoint returns 401 to anonymous requests.
+2. In Render choose New → Web Service, connect your GitHub repository, select main, Docker and the root Dockerfile. Leave root directory and Docker Command blank. Choose one paid instance near Neon. Use the default TCP health check. The protected /mcp endpoint returns 401 to anonymous requests.
 3. Under Environment enter the following secrets and settings directly. Keep the local .env private. Never pass these in a chat or a tool call.
 
 | Key | Value |
@@ -27,7 +27,7 @@ Render provides RENDER_EXTERNAL_URL and PORT. SRS_MODE defaults to remote. Local
 
 4. Deploy. Verify the actual URL matches the GitHub OAuth callback. Visit /.well-known/oauth-authorization-server on that host to check OAuth discovery. An unauthenticated POST to /mcp must return 401.
 5. Register https://YOUR-SERVICE.onrender.com/mcp as a remote MCP server in ChatGPT with OAuth and dynamic client registration. The GitHub secret belongs only on Render. ChatGPT redirects to the server, which authenticates through GitHub. Approve with the owner account. The ChatGPT callback and the GitHub callback are separate.
-6. Install the recommend-movies Skill from plugin/skills/recommend-movies alongside the server using the plugin editor. Refresh tools. Test srs_ping, movie_history and a recommendation, then verify the saved results. The old M0 tunnel is unrelated.
+6. Install the recommend-movies Skill from plugin/skills/recommend-movies alongside the server using the plugin editor. Refresh tools. Test srs_ping, movie_history and a recommendation, then verify the saved results.
 
 FastMCP stores encrypted OAuth state on disk. A replacement of the ephemeral filesystem may require reconnecting ChatGPT. The Neon history survives. For durable authorization across redeployments attach a persistent disk at /home/srs/.fastmcp, writable by UID 10001, and keep the signing key stable. Never publish the local Compose service through a tunnel.
 
@@ -57,9 +57,9 @@ The last query displays the latest reaction, even if the recommendation was made
 
 ## Release to production
 
-The existing service has Auto-Deploy disabled. Its private Deploy Hook is stored in the repository Actions secret RENDER_DEPLOY_HOOK. If the hook is rotated, update that secret. Never put its value in a commit.
+Disable Auto-Deploy in Render and store the private Deploy Hook in the repository Actions secret `RENDER_DEPLOY_HOOK`. If the hook is rotated, update that secret. Never put its value in a commit.
 
-1. Push to main and check GitHub Actions. Branch pushes and manual runs only verify code.
+1. Merge the reviewed pull request into main and check GitHub Actions. Pushes, pull requests and manual runs only verify code.
 2. Open Releases → Draft a new release. Choose a new tag targeting the desired main commit containing this workflow. Confirm the commit before publishing. Publish directly as a stable release. A tag alone, a draft or a published prerelease cannot deploy. For a previously published preview, create a fresh stable release with a new tag.
 3. Actions checks the tagged commit belongs to main and repeats the checks on that exact SHA. Only a successful verification permits the deploy request. Publish one release at a time.
 4. An accepted request means Render has started or queued the build. In Render → Deploys confirm Live and match the SHA. If the build fails, check logs before retrying. To roll back, use Render's rollback to the previous successful deploy.
@@ -67,7 +67,9 @@ The existing service has Auto-Deploy disabled. Its private Deploy Hook is stored
 
 ## Optional telemetry and examples
 
-Set both LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY for a Langfuse Cloud EU project in Render or local .env. Omit both to disable export. Providing only one fails startup. The dedicated OpenTelemetry provider batches only application spans to https://cloud.langfuse.com/api/public/otel/v1/traces. ### Reading a recommendation in Langfuse
+Set both LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY for a Langfuse Cloud EU project in Render or local .env. Omit both to disable export. Providing only one fails startup. The dedicated OpenTelemetry provider batches only application spans to https://cloud.langfuse.com/api/public/otel/v1/traces.
+
+### Reading a recommendation in Langfuse
 
 Open Sessions, choose a recommendation session and follow the round numbers. Each incoming MCP call has a separate root tool observation. Open it in the trace tree to inspect the nested work. Client-side reasoning and elapsed time between calls are outside the server. No generation span is fabricated. A fresh start without previous_run_id creates a separate session even in the same chat. A short fingerprint of the opaque run ID links responses to follow-ups, including stale references that cannot be mapped to a session.
 

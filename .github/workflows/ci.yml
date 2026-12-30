@@ -3,6 +3,8 @@ name: SRS CI and release
 on:
   push:
     branches: ['**']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
   release:
     types: [published]
@@ -22,6 +24,7 @@ jobs:
       - name: Require a release commit from main
         if: github.event_name == 'release'
         run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+      - run: make test-widget
       - run: make check
       - run: make up smoke
       - run: make db-ui && curl --retry 8 --retry-delay 1 --retry-all-errors --fail -sS http://127.0.0.1:8081/ | grep -i Adminer > /dev/null
@@ -48,6 +51,6 @@ jobs:
           status=$(curl --silent --show-error --max-time 30 --output /dev/null \
             --write-out '%{http_code}' --request POST "${RENDER_DEPLOY_HOOK}&ref=${GITHUB_SHA}")
           case "$status" in
-            200|202) echo "Render accepted $GITHUB_SHA (HTTP $status). Check the [live deploy](https://dashboard.render.com/web/srv-dcp7h70ae00c73frin5g/deploys)." >> "$GITHUB_STEP_SUMMARY" ;;
+            200|202) echo "Render accepted $GITHUB_SHA (HTTP $status). Check the [Render dashboard](https://dashboard.render.com/)." >> "$GITHUB_STEP_SUMMARY" ;;
             *) echo "::error::Render rejected the deploy (HTTP $status)" && exit 1 ;;
           esac

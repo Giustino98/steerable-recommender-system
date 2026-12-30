@@ -1,4 +1,7 @@
-# M0 — Experiment protocol
+# Archived experiment · M0
+
+> This protocol describes the original context probe in version 0.1.0.
+> For the current workflow, see the [developer guide](architecture.md).
 
 Run in ordinary ChatGPT conversations outside this Project (project memory may differ). Use only benign, synthetic cinema preferences; do not transmit private conversations or sensitive data. This server has no Memory API. It echoes exactly what the model sends.
 

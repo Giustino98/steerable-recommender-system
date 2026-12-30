@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="230" viewBox="0 0 1200 230" role="img" aria-labelledby="title">
+  <title id="title">A moonlit road through the mountains</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#181634"/>
+      <stop offset=".48" stop-color="#774467"/>
+      <stop offset=".78" stop-color="#ff9168"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#ffd482" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#ff8f61" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="film" width="32" height="16" patternUnits="userSpaceOnUse">
+      <rect x="7" y="4" width="15" height="8" rx="2" fill="#ede5da" opacity=".52"/>
+    </pattern>
+    <path id="pine" d="M0 0 -7 17 -4 16 -12 30 -7 29 -15 44 -2 43 -2 50 2 50 2 43 15 44 7 29 12 30 4 16 7 17Z"/>
+  </defs>
+  <rect width="1200" height="230" rx="18" fill="url(#sky)"/>
+  <circle cx="759" cy="111" r="205" fill="url(#glow)"/>
+  <circle cx="759" cy="111" r="62" fill="#ffe5ab"/>
+  <path stroke="#fff1d2" stroke-linecap="round" stroke-width="2.5" d="M240 53h0m67 16h0m89-23h0m47 38h0m43-29h0m11-10h0m29 35h0m24-33h0m60 9h0m324-21h0m34 14h0m-68 22h0m-46-27h0"/>
+  <path fill="#925168" d="M0 126 222 62 358 114 472 87 529 109 582 100 665 138 758 124 789 130 919 81 1100 113 1200 84V217H0Z"/>
+  <path fill="#56355c" d="M0 80 114 48 271 117 333 97 478 150 571 133 691 169 811 137 863 142 993 73 1078 94 1200 35V220H0Z"/>
+  <path fill="#302043" d="M0 38 114 90 185 84 310 139 404 130 572 170 736 163 867 155 968 119 1005 122 1200 72V218H0Z"/>
+  <g fill="#12152e">
+    <path d="M0 71Q270 191 700 171T1200 96V220H0Z"/>
+    <use href="#pine" transform="translate(60 38) scale(2.4)"/>
+    <use href="#pine" transform="translate(107 76) scale(1.7)"/>
+    <use href="#pine" transform="translate(139 89) scale(1.6)"/>
+    <use href="#pine" transform="translate(193 115)"/>
+    <use href="#pine" transform="translate(999 118)"/>
+    <use href="#pine" transform="translate(1043 90) scale(1.6)"/>
+    <use href="#pine" transform="translate(1082 83) scale(1.8)"/>
+    <use href="#pine" transform="translate(1135 42) scale(2.6)"/>
+  </g>
+  <path fill="#f69776" d="M698 170C810 175 527 185 727 218H501C488 189 773 175 698 170"/>
+  <path fill="#ffe7bd" d="M697 171C792 177 500 189 615 218H585C501 190 786 177 697 171"/>
+  <path stroke="#101020" stroke-width="19" d="M0 9.5H1200M0 220.5H1200"/>
+  <rect width="1200" height="16" y="2" fill="url(#film)"/>
+  <rect width="1200" height="16" transform="translate(0 212)" fill="url(#film)"/>
+</svg>
