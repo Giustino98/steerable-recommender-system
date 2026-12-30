@@ -34,6 +34,23 @@ def test_missing_secret_fails_closed(remote, monkeypatch):
         authentication()
 
 
+def test_claude_oauth_redirect_is_allowed(remote, monkeypatch):
+    allowed_uris = {}
+    original_init = GoogleProvider.__init__
+
+    def capture_allowed_uris(self, *args, **kwargs):
+        allowed_uris.update(kwargs)
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(GoogleProvider, "__init__", capture_allowed_uris)
+    authentication()
+
+    assert (
+        "https://claude.ai/api/mcp/auth_callback"
+        in allowed_uris["allowed_client_redirect_uris"]
+    )
+
+
 def test_http_requires_auth(remote):
     app = FastMCP("test", auth=authentication()).http_app(path="/mcp")
 
