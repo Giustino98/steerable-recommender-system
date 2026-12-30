@@ -2,6 +2,8 @@
 
 Use one Render web service and one Neon database. Local Docker and cloud history are independent. There is no automatic data transfer.
 
+> Each deployment and database belongs to one viewer. GitHub OAuth admits only the configured owner. Do not extend the allowlist on a shared installation. The schema has a single set of subscriptions, choices and film reactions, and the history queries have no user scope.
+
 ## Neon
 
 1. Create a Free project in a nearby region (for example Frankfurt). In Connect choose the primary branch, database and a role with permission to create tables there.

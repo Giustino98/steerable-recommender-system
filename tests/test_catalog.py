@@ -1,8 +1,8 @@
 import pytest
 
-from srs.domain.filters import MovieFilters
-from srs.domain.recommendations import Problem
-from srs.infrastructure import tmdb as catalog
+from srs.adapters import tmdb as catalog
+from srs.domain.errors import Problem
+from srs.domain.value_objects import MovieFilters
 
 
 def test_no_token(monkeypatch):

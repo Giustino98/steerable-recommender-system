@@ -5,7 +5,7 @@ Open a focused pull request against `main`. Describe the behavior you changed an
 
 ## Before opening a pull request
 
-- Run `make check` for type checking and Python tests against a disposable database.
+- Run `make check` for Ruff, mypy and Python tests against a disposable database. Use `make lint` for lint and formatting checks alone.
 - Run `make test-widget` for the widget interactions in an isolated Node container.
 - Run `make up smoke` for an MCP round trip. No catalog token is required for these checks.
 - Use synthetic fixtures. Keep credentials, personal chat logs, traces and database exports out of commits, screenshots and issues.

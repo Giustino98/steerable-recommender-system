@@ -2,6 +2,20 @@
 
 [Quick start](../README.md) · [Deployment](deployment.md) · [ChatGPT skill](../plugin/skills/recommend-movies/SKILL.md)
 
+## Code map
+
+[`server.py`](../src/srs/server.py) is the composition root. It configures authentication and tracing, initializes PostgreSQL and wires the adapters into the application service.
+
+| Package | Responsibility |
+| --- | --- |
+| [Presentation](../src/srs/presentation) | MCP tools, elicitation, widget resources, tool tracing and error responses |
+| [Application](../src/srs/application) | Orchestrate the search, assessment, selection and feedback workflows |
+| [Domain](../src/srs/domain) | Session identity, immutable value objects, constraints, taste profile and ranking rules |
+| [Adapters](../src/srs/adapters) | Translate TMDB payloads and PostgreSQL rows into movie and session data |
+| [Infrastructure](../src/srs/infrastructure) | HTTP transport, database connections and schema, GitHub OAuth and OpenTelemetry |
+
+The application consumes the [catalog and history contracts](../src/srs/adapters/contracts.py). Tests can substitute either adapter. Domain code runs without a network or database connection.
+
 ## Run locally
 
 Use Docker Desktop with Compose and Make. Put a TMDB API Read Access Token in the ignored .env file as TMDB_READ_TOKEN. Leave it empty for connectivity tests. Never paste the token into chat.
@@ -55,7 +69,7 @@ The director must have a Director credit. Use actor for cast, min_rating (0–10
 
 ### MCP and error handling
 
-`src/srs/server.py` wires dependencies and starts FastMCP. `src/srs/presentation/tools.py` registers tools and maps expected domain problems to status, code and action. Unexpected exceptions remain MCP errors with masked client details. Missing TMDB credentials fail only live calls.
+`src/srs/server.py` wires dependencies and starts FastMCP. `src/srs/presentation/tools.py` registers tools and maps expected domain problems to status, code and action. Unexpected exceptions remain MCP errors with masked client details. Local mode allows connectivity checks without a catalog token. Remote mode requires the token at startup.
 
 ### Search and candidate selection
 

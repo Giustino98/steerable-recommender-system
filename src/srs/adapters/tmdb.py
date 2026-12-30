@@ -1,26 +1,16 @@
 import os
 import re
 from collections.abc import Iterator
-from functools import cache
 from itertools import islice
-from urllib.parse import urlencode
 
-import httpx
-
-from srs.domain.filters import MovieFilters
-from srs.domain.intent import InvalidInput, country_code
-from srs.domain.recommendations import Problem
-from srs.observability import inputs, outputs, span
+from srs.domain.constraints import country_code, validate_constraints
+from srs.domain.errors import InvalidInput, Problem
+from srs.domain.value_objects import MovieFilters
+from srs.infrastructure.http import get_json
+from srs.infrastructure.observability import inputs, outputs, span
 
 BASE = "https://api.themoviedb.org/3"
 ATTRIBUTION = "This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming availability data provided by JustWatch via TMDB."
-
-
-@cache
-def client() -> httpx.Client:
-    return httpx.Client(
-        timeout=12, limits=httpx.Limits(max_connections=8, max_keepalive_connections=8)
-    )
 
 
 def request(path: str, params: dict[str, object]) -> dict:
@@ -43,17 +33,11 @@ def fetch(path: str, params: dict[str, object]) -> dict:
         raise RuntimeError(
             "TMDB_READ_TOKEN is missing. Configure it locally to enable live catalog tests."
         )
-    try:
-        response = client().get(
-            f"{BASE}{path}?{urlencode(params)}",
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-        )
-        response.raise_for_status()
-        return response.json()
-    except httpx.HTTPStatusError as exc:
-        raise RuntimeError(f"TMDB returned HTTP {exc.response.status_code}.") from None
-    except (httpx.RequestError, ValueError):
-        raise RuntimeError("TMDB unavailable or returned invalid JSON.") from None
+    return get_json(
+        f"{BASE}{path}",
+        params,
+        {"Authorization": f"Bearer {token}", "Accept": "application/json"},
+    )
 
 
 def providers(country: str = "IT") -> dict:
@@ -264,19 +248,6 @@ def candidate(item: dict) -> dict:
         "genre_ids": item.get("genre_ids", []),
         "poster_path": item.get("poster_path"),
     }
-
-
-def validate_constraints(
-    provider_ids: list[int], genre_ids: list[int] | None, max_runtime: int | None
-) -> None:
-    if not 1 <= len(provider_ids) <= 10 or any(i <= 0 for i in provider_ids):
-        raise InvalidInput(
-            "Supply 1–10 positive provider IDs from list_streaming_providers."
-        )
-    if genre_ids and (len(genre_ids) > 10 or any(i <= 0 for i in genre_ids)):
-        raise InvalidInput("Use at most 10 positive TMDB genre IDs.")
-    if max_runtime is not None and not 1 <= max_runtime <= 600:
-        raise InvalidInput("Runtime must be 1–600 minutes.")
 
 
 def discover(

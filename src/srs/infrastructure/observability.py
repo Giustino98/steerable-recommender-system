@@ -1,7 +1,7 @@
 import json
 import os
 from base64 import b64encode
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
@@ -13,13 +13,10 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-from srs.domain.intent import InvalidInput
-from srs.domain.recommendations import Problem
+from srs.domain.errors import InvalidInput, Problem
 
 _tracer: trace.Tracer = trace.NoOpTracer()
 _root: ContextVar[trace.Span] = ContextVar("srs_root", default=trace.INVALID_SPAN)
-
-
 _active: ContextVar[trace.Span] = ContextVar("srs_active", default=trace.INVALID_SPAN)
 
 
@@ -68,7 +65,9 @@ def configure() -> None:
 
 
 @contextmanager
-def span(name: str, kind: str = "span", *, root: bool = False) -> Iterator[trace.Span]:
+def span(
+    name: str, kind: str = "span", *, root: bool = False
+) -> Generator[trace.Span, None, None]:
     with _tracer.start_as_current_span(
         name,
         context=Context()

@@ -1,54 +1,23 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from secrets import token_urlsafe
-from typing import Protocol
 
-from srs import observability
-from srs.application.retrieval import Catalog, Retrieval
-from srs.domain.filters import MovieFilters
-from srs.domain.intent import country_code
-from srs.domain.recommendations import (
-    MAX_SCORES,
+from srs.adapters.contracts import Catalog, History
+from srs.application.retrieval import Retrieval
+from srs.domain.constraints import country_code, validate_constraints
+from srs.domain.entities import Session
+from srs.domain.errors import Problem
+from srs.domain.ranking import MAX_SCORES, assessment_count, rank
+from srs.domain.value_objects import (
     Aspects,
     Assessment,
     Intent,
-    Problem,
+    MovieFilters,
+    Plan,
     Reaction,
-    assessment_count,
-    rank,
 )
-from srs.domain.retrieval import Plan, Session
-from srs.observability import film, inputs, outputs, span
-
-
-class History(Protocol):
-    def selection_state(self, run_id: str) -> dict: ...
-    def pending_choice(self) -> dict | None: ...
-    def choose(self, run_id: str, tmdb_id: int) -> None: ...
-    def dismiss(self, run_id: str, tmdb_id: int) -> None: ...
-    def settings(self) -> dict | None: ...
-    def configure(self, settings: dict) -> None: ...
-    def profile(self) -> tuple[list[dict], dict[int, int]]: ...
-    def recent(self) -> list[dict]: ...
-    def excluded(self) -> set[int]: ...
-    def load(self, run_id: str) -> Session: ...
-    def save(
-        self,
-        session: Session,
-        previous: Session | None,
-        results: list[dict] | None = None,
-    ) -> None: ...
-    def mark_seen(
-        self, run_id: str, ids: list[int]
-    ) -> tuple[str | None, int, list[int]]: ...
-    def react(
-        self,
-        tmdb_id: int,
-        reaction: Reaction,
-        aspects: Aspects | None,
-        run_id: str | None,
-        external: dict | None = None,
-    ) -> tuple[str | None, int]: ...
+from srs.infrastructure import observability
+from srs.infrastructure.observability import film, inputs, outputs, span
 
 
 def compact(movie: dict) -> dict:
@@ -67,22 +36,59 @@ def compact(movie: dict) -> dict:
 
 class Recommendations:
     def __init__(self, history: History, catalog: Catalog):
-        self.history = history
-        self.catalog = catalog
-        self.retrieval = Retrieval(catalog)
+        self._history = history
+        self._catalog = catalog
+        self._retrieval = Retrieval(catalog)
 
     def context(self) -> dict:
-        settings = self.history.settings()
+        settings = self._history.settings()
         return dict(
-            searches=self.history.recent(),
-            pending_choice=self.history.pending_choice(),
+            searches=self._history.recent(),
+            pending_choice=self._history.pending_choice(),
             settings=settings,
-            taste_profile=self.history.profile()[0],
+            taste_profile=self._history.profile()[0],
             next_tool="start_recommendation" if settings else "streaming_picker",
         )
 
+    def providers(self, country: str) -> dict:
+        return self._catalog.providers(country)
+
+    def streaming_options(self, country: str, provider_ids: list[int] | None) -> dict:
+        catalog = self.providers(country)
+        settings = self._history.settings() or {}
+        saved = (
+            settings.get("provider_ids", [])
+            if settings.get("country") == catalog["country"]
+            else []
+        )
+        return dict(
+            status="platforms",
+            country=catalog["country"],
+            providers=catalog["providers"],
+            selected=saved if provider_ids is None else provider_ids,
+        )
+
+    def discover(
+        self,
+        country: str,
+        provider_ids: list[int],
+        genre_ids: list[int] | None,
+        max_runtime: int | None,
+        limit: int,
+        filters: MovieFilters | None,
+    ) -> dict:
+        return self._catalog.discover(
+            country, provider_ids, genre_ids, max_runtime, limit, filters=filters
+        )
+
+    def selection_state(self, run_id: str) -> dict:
+        return self._history.selection_state(run_id)
+
+    def review_choice(self) -> dict:
+        return dict(status="review", choice=self._history.pending_choice())
+
     def configure(self, country: str, providers: list[dict], ids: list[int]) -> dict:
-        self.catalog.validate_constraints(ids, [], None)
+        validate_constraints(ids, [], None)
         selected = [p for p in providers if p["id"] in ids]
         if len(selected) != len(ids):
             raise Problem(
@@ -92,7 +98,7 @@ class Recommendations:
         settings = dict(
             country=country_code(country), provider_ids=ids, providers=selected
         )
-        self.history.configure(settings)
+        self._history.configure(settings)
         return dict(status="saved", settings=settings, next_tool="start_recommendation")
 
     def start(
@@ -109,8 +115,8 @@ class Recommendations:
         personalize: bool | None = None,
         replace_constraints: bool = False,
     ) -> dict:
-        previous = self.history.load(previous_run_id) if previous_run_id else None
-        settings = (previous.request if previous else self.history.settings()) or {}
+        previous = self._history.load(previous_run_id) if previous_run_id else None
+        settings = (previous.request if previous else self._history.settings()) or {}
         country = (
             country_code(country or settings["country"])
             if country or settings
@@ -179,8 +185,8 @@ class Recommendations:
                 personalize=personalize,
                 previously_shown_or_excluded=len(shown),
             )
-            profile, affinity = self.history.profile() if personalize else ([], {})
-            excluded = self.history.excluded().union(shown)
+            profile, affinity = self._history.profile() if personalize else ([], {})
+            excluded = self._history.excluded().union(shown)
             outputs(
                 current,
                 judgments=len(profile),
@@ -196,7 +202,7 @@ class Recommendations:
                 max_runtime=max_runtime,
                 genres=len(genre_ids),
             )
-            catalog = self.retrieval.search(plan, request, excluded, affinity)
+            catalog = self._retrieval.search(plan, request, excluded, affinity)
             outputs(current, pool_size=len(catalog["movies"]), issues=catalog["issues"])
         if not catalog["movies"]:
             raise Problem(
@@ -214,7 +220,7 @@ class Recommendations:
             attribution=catalog["attribution"],
             round=number,
         )
-        self.history.save(session, previous)
+        self._history.save(session, previous)
         return self.assess(
             session,
             session.pool,
@@ -239,7 +245,7 @@ class Recommendations:
         recent = (
             {
                 movie["tmdb_id"]
-                for search in self.history.recent()
+                for search in self._history.recent()
                 for movie in search["movies"]
             }
             if session.request["personalize"]
@@ -259,7 +265,7 @@ class Recommendations:
             run_id=session.run_id,
             session_id=session.session_id,
             request=session.request,
-            plan=session.plan.model_dump(exclude_none=True),
+            plan=session.plan.model_dump(mode="json", exclude_none=True),
             taste_profile=profile,
             candidates=[compact(m) for m in movies],
             attribution=session.attribution,
@@ -270,7 +276,7 @@ class Recommendations:
         )
 
     def expand(self, run_id: str, plan: Plan) -> dict:
-        previous = self.history.load(run_id)
+        previous = self._history.load(run_id)
         previous.require("assessing")
         if previous.expanded:
             raise Problem("already_expanded", "Finish the current pool now.")
@@ -278,14 +284,14 @@ class Recommendations:
             raise Problem("invalid_plan", "Supply complementary strategies.")
         observability.session(previous.session_id, previous.round)
         profile, affinity = (
-            self.history.profile() if previous.request["personalize"] else ([], {})
+            self._history.profile() if previous.request["personalize"] else ([], {})
         )
-        blocked = self.history.excluded().union(previous.shown, previous.assessed)
+        blocked = self._history.excluded().union(previous.shown, previous.assessed)
         pool = previous.remaining(blocked)
         blocked.update(m["tmdb_id"] for m in pool)
         with span("retrieval.expand", "chain") as current:
             try:
-                result = self.retrieval.search(
+                result = self._retrieval.search(
                     plan, previous.request, blocked, affinity
                 )
             except Problem as exc:
@@ -299,13 +305,13 @@ class Recommendations:
                 run_id=token_urlsafe(24), expanded=True, pool=pool + extra, plan=plan
             )
         )
-        self.history.save(session, previous)
+        self._history.save(session, previous)
         return self.assess(session, session.pool, profile, issues=result["issues"])
 
     def more(self, run_id: str) -> dict:
-        previous = self.history.load(run_id)
+        previous = self._history.load(run_id)
         previous.require("presented")
-        remaining = previous.remaining(self.history.excluded())
+        remaining = previous.remaining(self._history.excluded())
         if not remaining:
             raise Problem(
                 "pool_exhausted",
@@ -321,8 +327,8 @@ class Recommendations:
             )
         )
         observability.session(session.session_id, session.round)
-        profile = self.history.profile()[0] if session.request["personalize"] else []
-        self.history.save(session, previous)
+        profile = self._history.profile()[0] if session.request["personalize"] else []
+        self._history.save(session, previous)
         return self.assess(session, remaining, profile)
 
     def finish(
@@ -331,7 +337,7 @@ class Recommendations:
         assessments: list[Assessment],
         directions: list[str] | None = None,
     ) -> dict:
-        session = self.history.load(run_id)
+        session = self._history.load(run_id)
         session.require("assessing")
         options = list(dict.fromkeys(x.strip() for x in directions or [] if x.strip()))
         if len(options) > 5 or any(len(x) > 65 for x in options):
@@ -359,7 +365,7 @@ class Recommendations:
                 ],
             )
             ranked = rank(set(candidates), assessments, discovery)
-            excluded = self.history.excluded()
+            excluded = self._history.excluded()
             selected = [a for a in ranked if a.tmdb_id not in excluded]
             current.set_attribute("ranking.submitted", len(assessments))
             current.set_attribute("ranking.eligible", len(selected))
@@ -403,7 +409,7 @@ class Recommendations:
             jobs = [
                 executor.submit(
                     copy_context().run,
-                    self.catalog.details,
+                    self._catalog.details,
                     candidates[a.tmdb_id],
                     request["country"],
                     request["provider_ids"],
@@ -447,7 +453,7 @@ class Recommendations:
                 assessed=session.assessed + [a.tmdb_id for a in assessments],
             )
         )
-        self.history.save(updated, session, results)
+        self._history.save(updated, session, results)
         if not movies:
             raise Problem(
                 "no_match",
@@ -467,15 +473,15 @@ class Recommendations:
 
     def choice(self, run_id: str, tmdb_id: int, dismiss: bool = False) -> dict:
         if dismiss:
-            self.history.dismiss(run_id, tmdb_id)
+            self._history.dismiss(run_id, tmdb_id)
         else:
-            self.history.choose(run_id, tmdb_id)
+            self._history.choose(run_id, tmdb_id)
         return dict(status="dismissed" if dismiss else "chosen")
 
     def mark_seen(self, run_id: str, ids: list[int]) -> dict:
         if not 1 <= len(ids) <= MAX_SCORES or len(set(ids)) != len(ids):
             raise Problem("invalid_selection", f"Select 1–{MAX_SCORES} distinct films.")
-        session_id, number, inserted = self.history.mark_seen(run_id, ids)
+        session_id, number, inserted = self._history.mark_seen(run_id, ids)
         if session_id:
             observability.session(session_id, number)
         observability.feedback("seen")
@@ -486,8 +492,8 @@ class Recommendations:
     def feedback_by_title(
         self, title: str, year: int, reaction: Reaction, aspects: Aspects | None
     ) -> dict:
-        movie = self.catalog.identify(title, year)
-        self.history.react(movie["tmdb_id"], reaction, aspects, None, external=movie)
+        movie = self._catalog.identify(title, year)
+        self._history.react(movie["tmdb_id"], reaction, aspects, None, external=movie)
         observability.feedback(reaction)
         return dict(status="saved", title=movie["title"], reaction=reaction)
 
@@ -498,7 +504,7 @@ class Recommendations:
         aspects: Aspects | None = None,
         run_id: str | None = None,
     ) -> dict:
-        session_id, number = self.history.react(tmdb_id, reaction, aspects, run_id)
+        session_id, number = self._history.react(tmdb_id, reaction, aspects, run_id)
         if session_id:
             observability.session(session_id, number)
         observability.feedback(reaction)

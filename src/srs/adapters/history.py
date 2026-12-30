@@ -1,12 +1,11 @@
-import os
-from collections import Counter
-
-import psycopg
 from psycopg.types.json import Jsonb
 
-from srs.domain.recommendations import Aspects, Problem, Reaction
-from srs.domain.retrieval import Session
-from srs.observability import inputs, outputs, run_reference, span
+from srs.domain.entities import Session
+from srs.domain.errors import Problem
+from srs.domain.profile import taste_profile
+from srs.domain.value_objects import Aspects, Feedback, Reaction
+from srs.infrastructure.observability import inputs, outputs, run_reference, span
+from srs.infrastructure.postgres import Postgres
 
 
 def stale() -> Problem:
@@ -17,58 +16,11 @@ def stale() -> Problem:
 
 
 class PostgresHistory:
-    def __init__(self) -> None:
-        self.url = os.environ["DATABASE_URL"]
-        if not self.url:
-            raise RuntimeError("DATABASE_URL is required")
-        with self.connect() as db:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS searches (
-                    sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                    run_id text UNIQUE NOT NULL,
-                    created_at timestamptz NOT NULL DEFAULT now(),
-                    request jsonb NOT NULL,
-                    results jsonb NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS feedback (
-                    tmdb_id bigint PRIMARY KEY,
-                    reaction text NOT NULL CHECK (reaction IN ('liked','disliked','seen','skip'))
-                );
-                ALTER TABLE feedback ADD COLUMN IF NOT EXISTS external_movie jsonb;
-                ALTER TABLE feedback ADD COLUMN IF NOT EXISTS aspects jsonb NOT NULL DEFAULT '{}';
-                ALTER TABLE feedback ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
-                ALTER TABLE feedback ADD COLUMN IF NOT EXISTS run_id text;
-                ALTER TABLE searches ADD COLUMN IF NOT EXISTS session_id text;
-                ALTER TABLE searches ADD COLUMN IF NOT EXISTS round_number int;
-                UPDATE feedback f SET run_id = (
-                    SELECT s.run_id FROM searches s
-                    WHERE s.results @> jsonb_build_array(jsonb_build_object('tmdb_id',f.tmdb_id))
-                    ORDER BY s.sequence DESC LIMIT 1
-                ) WHERE f.run_id IS NULL AND f.external_movie IS NULL;
-                CREATE TABLE IF NOT EXISTS pending_choice (
-                    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-                    run_id text NOT NULL,
-                    tmdb_id bigint NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS user_settings (
-                    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-                    settings jsonb NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS recommendation_sessions (
-                    session_id text PRIMARY KEY,
-                    run_id text NOT NULL UNIQUE,
-                    state text NOT NULL CHECK (state IN ('assessing','presented')),
-                    payload jsonb NOT NULL,
-                    expires_at timestamptz NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS sessions_expiry ON recommendation_sessions (expires_at);
-            """)
-
-    def connect(self) -> psycopg.Connection:
-        return psycopg.connect(self.url, connect_timeout=5)
+    def __init__(self, database: Postgres) -> None:
+        self._database = database
 
     def choose(self, run_id: str, tmdb_id: int) -> None:
-        with self.connect() as db:
+        with self._database.connect() as db:
             changed = db.execute(
                 """
                 INSERT INTO pending_choice(run_id,tmdb_id)
@@ -85,14 +37,14 @@ class PostgresHistory:
                 )
 
     def dismiss(self, run_id: str, tmdb_id: int) -> None:
-        with self.connect() as db:
+        with self._database.connect() as db:
             db.execute(
                 "DELETE FROM pending_choice WHERE run_id=%s AND tmdb_id=%s",
                 (run_id, tmdb_id),
             )
 
     def selection_state(self, run_id: str) -> dict:
-        with self.connect() as db:
+        with self._database.connect() as db:
             rows = db.execute(
                 """
                 SELECT CASE WHEN f.reaction <> 'skip' THEN f.tmdb_id END, p.tmdb_id
@@ -110,7 +62,7 @@ class PostgresHistory:
         )
 
     def pending_choice(self) -> dict | None:
-        with self.connect() as db:
+        with self._database.connect() as db:
             row = db.execute("""
                 SELECT p.run_id,p.tmdb_id,item->>'title' FROM pending_choice p
                 JOIN searches s USING(run_id)
@@ -121,12 +73,12 @@ class PostgresHistory:
             return dict(run_id=row[0], tmdb_id=row[1], title=row[2]) if row else None
 
     def settings(self) -> dict | None:
-        with self.connect() as db:
+        with self._database.connect() as db:
             row = db.execute("SELECT settings FROM user_settings").fetchone()
             return row[0] if row else None
 
     def configure(self, settings: dict) -> None:
-        with self.connect() as db:
+        with self._database.connect() as db:
             db.execute(
                 """
                 INSERT INTO user_settings(settings) VALUES (%s)
@@ -136,7 +88,7 @@ class PostgresHistory:
             )
 
     def recent(self) -> list[dict]:
-        with self.connect() as db:
+        with self._database.connect() as db:
             rows = db.execute("""
                 SELECT s.request, s.results, s.run_id, s.session_id, a.run_id, a.state
                 FROM searches s LEFT JOIN recommendation_sessions a
@@ -159,7 +111,7 @@ class PostgresHistory:
         ]
 
     def profile(self) -> tuple[list[dict], dict[int, int]]:
-        with self.connect() as db:
+        with self._database.connect() as db:
             rows = db.execute("""
                 SELECT f.tmdb_id, f.reaction, f.aspects, COALESCE(f.external_movie, item)
                 FROM feedback f LEFT JOIN searches s ON s.run_id = f.run_id
@@ -168,22 +120,19 @@ class PostgresHistory:
                 WHERE f.external_movie IS NOT NULL OR item IS NOT NULL
                 ORDER BY f.updated_at DESC, f.tmdb_id LIMIT 40
             """).fetchall()
-        affinity: Counter[int] = Counter()
-        profile = []
-        for key, reaction, aspects, movie in rows:
-            if reaction in ("liked", "disliked"):
-                for genre in movie.get("genre_ids", []):
-                    affinity[genre] += 1 if reaction == "liked" else -1
-            if reaction in ("liked", "disliked") or any(aspects.values()):
-                profile.append(
-                    dict(
-                        tmdb_id=key, title=movie["title"], reaction=reaction, **aspects
-                    )
-                )
-        return profile[:15], dict(affinity)
+        return taste_profile(
+            Feedback(
+                tmdb_id=key,
+                title=movie["title"],
+                genre_ids=movie.get("genre_ids", []),
+                reaction=reaction,
+                aspects=aspects,
+            )
+            for key, reaction, aspects, movie in rows
+        )
 
     def excluded(self) -> set[int]:
-        with self.connect() as db:
+        with self._database.connect() as db:
             return {row[0] for row in db.execute("SELECT tmdb_id FROM feedback")}
 
     def load(self, run_id: str) -> Session:
@@ -199,7 +148,7 @@ class PostgresHistory:
             return session
 
     def _load(self, run_id: str) -> Session:
-        with self.connect() as db:
+        with self._database.connect() as db:
             row = db.execute(
                 """
                 SELECT payload FROM recommendation_sessions WHERE run_id = %s AND expires_at > now()
@@ -238,7 +187,7 @@ class PostgresHistory:
         results: list[dict] | None = None,
     ) -> None:
         payload = Jsonb(session.model_dump(mode="json"))
-        with self.connect() as db:
+        with self._database.connect() as db:
             db.execute("DELETE FROM recommendation_sessions WHERE expires_at <= now()")
             if previous is None:
                 db.execute(
@@ -284,7 +233,7 @@ class PostgresHistory:
     def mark_seen(
         self, run_id: str, ids: list[int]
     ) -> tuple[str | None, int, list[int]]:
-        with self.connect() as db:
+        with self._database.connect() as db:
             row = db.execute(
                 "SELECT session_id, round_number, results FROM searches WHERE run_id=%s",
                 (run_id,),
@@ -313,7 +262,7 @@ class PostgresHistory:
         run_id: str | None,
         external: dict | None = None,
     ) -> tuple[str | None, int]:
-        with self.connect() as db:
+        with self._database.connect() as db:
             row = db.execute(
                 """
                 SELECT run_id, session_id, round_number FROM searches WHERE results @> %s
@@ -346,7 +295,7 @@ class PostgresHistory:
                 (
                     tmdb_id,
                     reaction,
-                    Jsonb(aspects.model_dump() if aspects else {}),
+                    Jsonb(aspects.model_dump(mode="json") if aspects else {}),
                     row[0],
                     Jsonb(external) if external and not row[0] else None,
                     aspects is None,

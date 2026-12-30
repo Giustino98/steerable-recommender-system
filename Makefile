@@ -9,8 +9,15 @@ down:
 logs:
 	docker compose logs -f srs
 
-test typecheck check:
-	docker compose -p srs-check run --build --rm -T -e TMDB_READ_TOKEN= -e LANGFUSE_PUBLIC_KEY= -e LANGFUSE_SECRET_KEY= -e SRS_TEST_DB=yes -v "$(CURDIR)/tests:/app/tests:ro" srs sh -ec 'python -m pip install --user ".[test]" && $(if $(filter typecheck check,$@),python -m mypy --cache-dir=/tmp/mypy src,true) && $(if $(filter test check,$@),python -m pytest -p no:cacheprovider -q,true)'
+.PHONY: lint
+lint test typecheck check:
+	docker compose -p srs-check run --build --rm -T \
+		-e TMDB_READ_TOKEN= -e LANGFUSE_PUBLIC_KEY= -e LANGFUSE_SECRET_KEY= -e SRS_TEST_DB=yes \
+		-v "$(CURDIR)/tests:/app/tests:ro" -v "$(CURDIR)/scripts:/app/scripts:ro" \
+		srs sh -ec 'python -m pip install --user ".[test]" && \
+			$(if $(filter lint check,$@),python -m ruff check --no-cache src tests scripts && python -m ruff format --check --no-cache src tests scripts,true) && \
+			$(if $(filter typecheck check,$@),python -m mypy --cache-dir=/tmp/mypy src,true) && \
+			$(if $(filter test check,$@),python -m pytest -p no:cacheprovider -q,true)'
 
 smoke:
 	docker compose exec -T srs python - < scripts/smoke.py
