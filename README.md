@@ -17,7 +17,7 @@
 - **Browse instantly.** Swipe, click either side of the card or use the arrow keys. The whole selection is ready to explore without another model call.
 - **Remember what mattered.** Save subscriptions, mark films as seen and record what you liked or disliked. Skip a film for tonight without giving it a negative rating.
 
-Each installation serves **one viewer**. PostgreSQL keeps your movie history. The server has no direct access to ChatGPT memory and needs no separate model API key. The widget is in Italian.
+**Private beta.** Invited viewers sign in with Google. Each account has its own subscriptions, history, active searches and feedback. Local Docker uses one local identity. The server has no direct access to ChatGPT memory and needs no separate model API key. The widget is in Italian.
 
 ## Run locally
 

@@ -1,17 +1,21 @@
 import pytest
 
-from srs.adapters import tmdb as catalog
+from srs.adapters.tmdb import TmdbCatalog
 from srs.domain.errors import Problem
 from srs.domain.value_objects import MovieFilters
 
 
-def test_no_token(monkeypatch):
-    monkeypatch.delenv("TMDB_READ_TOKEN", raising=False)
+@pytest.fixture
+def catalog():
+    return TmdbCatalog(None, "")
+
+
+def test_no_token(catalog):
     with pytest.raises(RuntimeError, match="TMDB_READ_TOKEN"):
         catalog.providers()
 
 
-def test_providers(monkeypatch):
+def test_providers(catalog, monkeypatch):
     def fake(path, params):
         assert path == "/watch/providers/movie"
         assert params["watch_region"] == "IT"
@@ -21,7 +25,7 @@ def test_providers(monkeypatch):
     assert catalog.providers()["providers"] == [{"id": 8, "name": "Test provider"}]
 
 
-def test_discover_filters_and_verifies(monkeypatch):
+def test_discover_filters_and_verifies(catalog, monkeypatch):
     def fake(path, params):
         if path == "/discover/movie":
             assert params["watch_region"] == "IT"
@@ -48,12 +52,12 @@ def test_discover_filters_and_verifies(monkeypatch):
     assert [m["tmdb_id"] for m in result["movies"]] == [1]
 
 
-def test_empty_providers():
+def test_empty_providers(catalog):
     with pytest.raises(ValueError):
         catalog.discover("IT", [])
 
 
-def test_director_and_actor_are_hard_constraints(monkeypatch):
+def test_director_and_actor_are_hard_constraints(catalog, monkeypatch):
     filters = MovieFilters(
         director="Paul Thomas Anderson",
         actor="Fixture Actor",
@@ -118,7 +122,7 @@ def test_director_and_actor_are_hard_constraints(monkeypatch):
         (["Paul Thomas Anderson"] * 2, "ambiguous_person"),
     ],
 )
-def test_unresolved_names_never_broaden_search(monkeypatch, names, code):
+def test_unresolved_names_never_broaden_search(catalog, monkeypatch, names, code):
     def fake(path, params):
         assert path == "/search/person"
         return {"results": [{"id": i, "name": n} for i, n in enumerate(names)]}
@@ -131,7 +135,7 @@ def test_unresolved_names_never_broaden_search(monkeypatch, names, code):
     assert exc.value.code == code
 
 
-def test_similar_checks_seed_year_and_filters(monkeypatch):
+def test_similar_checks_seed_year_and_filters(catalog, monkeypatch):
     def fake(path, params):
         if path == "/search/movie":
             assert params["primary_release_year"] == 1999
@@ -184,7 +188,7 @@ def test_similar_checks_seed_year_and_filters(monkeypatch):
     assert [m["tmdb_id"] for m in result["movies"]] == [4]
 
 
-def test_empty_filmography_does_not_fall_back_to_popularity(monkeypatch):
+def test_empty_filmography_does_not_fall_back_to_popularity(catalog, monkeypatch):
     def fake(path, params):
         if path == "/search/person":
             return {"results": [{"id": 11, "name": "Fixture"}]}
@@ -197,7 +201,7 @@ def test_empty_filmography_does_not_fall_back_to_popularity(monkeypatch):
     ]
 
 
-def test_confirm_offer_and_runtime(monkeypatch):
+def test_confirm_offer_and_runtime(catalog, monkeypatch):
     item = dict(id=14, title="Fixture", similar=False)
     movie = catalog.verify(item, "IT", [8], 100)
     assert "included_on" not in movie

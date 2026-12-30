@@ -45,11 +45,13 @@ def film(movie: dict) -> dict:
     return item
 
 
-def configure() -> None:
+@contextmanager
+def tracing() -> Generator[None, None, None]:
     global _tracer
     public = os.getenv("LANGFUSE_PUBLIC_KEY", "").strip()
     secret = os.getenv("LANGFUSE_SECRET_KEY", "").strip()
     if not public and not secret:
+        yield
         return
     if not (public and secret):
         raise RuntimeError("Both Langfuse keys are required for tracing")
@@ -59,9 +61,17 @@ def configure() -> None:
         headers={"Authorization": f"Basic {auth}"},
         timeout=4,
     )
-    provider = TracerProvider(resource=Resource({"service.name": "steerable-cinema"}))
+    provider = TracerProvider(
+        resource=Resource({"service.name": "steerable-cinema"}), shutdown_on_exit=False
+    )
     provider.add_span_processor(BatchSpanProcessor(exporter))
-    _tracer = provider.get_tracer("srs")
+    previous = _tracer
+    try:
+        _tracer = provider.get_tracer("srs")
+        yield
+    finally:
+        _tracer = previous
+        provider.shutdown()
 
 
 @contextmanager

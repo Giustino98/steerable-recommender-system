@@ -61,7 +61,7 @@ def test_infra_failure_propagates():
             raise ConnectionError
 
     with pytest.raises(ConnectionError):
-        Recommendations(Broken(), None).start(
+        Recommendations(Broken(), None, None).start(
             "IT",
             [8],
             Intent(prefer=(), avoid=(), remembered=(), discovery=0),
